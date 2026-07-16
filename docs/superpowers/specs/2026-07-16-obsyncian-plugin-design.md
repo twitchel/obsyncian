@@ -185,3 +185,15 @@ PouchDB surfaces conflicts as multiple leaf revisions.
 7. **Hardening:** startup reconciliation, tombstones, error surfacing, test matrix.
 
 Each milestone is independently testable and leaves the plugin in a working state.
+
+## Release phasing
+
+- **Initial release (v0.1, notes-only):** milestones 1–3 — live bidirectional
+  sync of markdown notes via CouchDB, with loop suppression and basic
+  last-write-wins conflict handling. Goal: dogfood real sync on local
+  environments (two vaults ↔ local docker CouchDB) before adding complexity.
+- **Subsequent releases:** milestones 4 (chunking + binaries), 5 (conflict UI),
+  6 (encryption), 7 (hardening) layered on incrementally.
+
+The **first implementation plan covers the notes-only initial release
+(milestones 1–3)**. Later milestones get their own plan(s).

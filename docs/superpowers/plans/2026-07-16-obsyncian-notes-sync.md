@@ -1,0 +1,1857 @@
+# Obsyncian Notes-Only Sync (v0.1) Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Ship an Obsidian plugin that live-syncs markdown notes between devices via CouchDB replication, testable on local environments with two vaults against a local docker CouchDB.
+
+**Architecture:** Embed PouchDB in the plugin as a local mirror of the vault. Each note is one PouchDB document holding its whole content (no chunking yet). PouchDB's `sync({live, retry})` handles bidirectional replication to a remote CouchDB. A vault↔DB bridge (watcher + writer) with loop suppression keeps the vault and DB in agreement. All sync logic lives in pure, injectable modules unit-tested with PouchDB's in-memory adapter; Obsidian-specific glue is thin and manually tested.
+
+**Tech Stack:** TypeScript, esbuild, Obsidian API, PouchDB (pouchdb-core + adapters idb/http/memory + pouchdb-replication), vitest, Docker (CouchDB for dev/test).
+
+## Global Constraints
+
+- Plugin id: `obsyncian`; display name: `Obsyncian`; version `0.1.0`; `minAppVersion` `1.4.0`.
+- **v0.1 is notes-only:** only `.md` files sync. No binaries, no chunking, no encryption, no manual conflict UI. Conflicts resolve last-write-wins by mtime (PouchDB default deterministic winner is acceptable for v0.1).
+- CouchDB is an **external endpoint** configured in settings (URL, username, password, db name). Production CouchDB is owned by the sibling `obsyncian-server` repo and is out of scope. `docker-compose.yml` here is dev/test only.
+- Core sync modules MUST NOT import from `obsidian` so they remain unit-testable in Node. Obsidian access goes through the `VaultAdapter` interface.
+- PouchDB instances are injected into `LocalDatabase` and `Replicator` (dependency injection) so tests use the memory adapter and production uses idb/http.
+- Test runner: vitest, node environment. Every core module ships with tests.
+- Node 18+ assumed (for global `fetch` / `crypto`).
+
+---
+
+### Task 1: Project scaffold & tooling
+
+**Files:**
+- Create: `package.json`
+- Create: `tsconfig.json`
+- Create: `manifest.json`
+- Create: `versions.json`
+- Create: `esbuild.config.mjs`
+- Create: `vitest.config.ts`
+- Create: `docker-compose.yml`
+- Create: `src/main.ts` (placeholder plugin)
+- Create: `tests/smoke.test.ts`
+- Modify: `.gitignore` (already exists; confirm entries)
+
+**Interfaces:**
+- Produces: a buildable, testable project. `npm run build` emits `main.js`; `npm test` runs vitest.
+
+- [ ] **Step 1: Create `package.json`**
+
+```json
+{
+  "name": "obsyncian",
+  "version": "0.1.0",
+  "description": "Self-hosted Obsidian vault sync via CouchDB live replication.",
+  "main": "main.js",
+  "scripts": {
+    "dev": "node esbuild.config.mjs",
+    "build": "tsc -noEmit -skipLibCheck && node esbuild.config.mjs production",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "keywords": ["obsidian", "sync", "couchdb", "pouchdb"],
+  "author": "Daniel Jones",
+  "license": "MIT",
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "@types/pouchdb-core": "^7.0.15",
+    "builtin-modules": "^3.3.0",
+    "esbuild": "^0.21.5",
+    "obsidian": "^1.5.7",
+    "pouchdb-adapter-memory": "^9.0.0",
+    "tslib": "^2.6.2",
+    "typescript": "^5.4.5",
+    "vitest": "^2.0.0"
+  },
+  "dependencies": {
+    "pouchdb-adapter-http": "^9.0.0",
+    "pouchdb-adapter-idb": "^9.0.0",
+    "pouchdb-core": "^9.0.0",
+    "pouchdb-replication": "^9.0.0"
+  }
+}
+```
+
+- [ ] **Step 2: Create `tsconfig.json`**
+
+```json
+{
+  "compilerOptions": {
+    "baseUrl": ".",
+    "module": "ESNext",
+    "target": "ES2018",
+    "moduleResolution": "node",
+    "allowJs": true,
+    "noImplicitAny": true,
+    "strictNullChecks": true,
+    "strict": true,
+    "esModuleInterop": true,
+    "isolatedModules": true,
+    "importHelpers": true,
+    "lib": ["ES2018", "DOM", "DOM.Iterable"],
+    "skipLibCheck": true
+  },
+  "include": ["src/**/*.ts", "tests/**/*.ts"]
+}
+```
+
+- [ ] **Step 3: Create `manifest.json`**
+
+```json
+{
+  "id": "obsyncian",
+  "name": "Obsyncian",
+  "version": "0.1.0",
+  "minAppVersion": "1.4.0",
+  "description": "Self-hosted vault sync via CouchDB live replication (notes-only, v0.1).",
+  "author": "Daniel Jones",
+  "isDesktopOnly": false
+}
+```
+
+- [ ] **Step 4: Create `versions.json`**
+
+```json
+{
+  "0.1.0": "1.4.0"
+}
+```
+
+- [ ] **Step 5: Create `esbuild.config.mjs`**
+
+```js
+import esbuild from "esbuild";
+import process from "process";
+import builtins from "builtin-modules";
+
+const production = process.argv[2] === "production";
+
+const context = await esbuild.context({
+  entryPoints: ["src/main.ts"],
+  bundle: true,
+  external: ["obsidian", "electron", ...builtins],
+  format: "cjs",
+  target: "es2018",
+  logLevel: "info",
+  sourcemap: production ? false : "inline",
+  treeShaking: true,
+  outfile: "main.js",
+  platform: "browser",
+});
+
+if (production) {
+  await context.rebuild();
+  process.exit(0);
+} else {
+  await context.watch();
+}
+```
+
+- [ ] **Step 6: Create `vitest.config.ts`**
+
+```ts
+import { defineConfig } from "vitest/config";
+
+export default defineConfig({
+  test: {
+    environment: "node",
+    include: ["tests/**/*.test.ts"],
+  },
+});
+```
+
+- [ ] **Step 7: Create `docker-compose.yml` (dev/test CouchDB)**
+
+```yaml
+# LOCAL DEV/TEST ONLY. Production CouchDB is owned by the obsyncian-server repo.
+services:
+  couchdb:
+    image: couchdb:3.3
+    restart: unless-stopped
+    environment:
+      COUCHDB_USER: admin
+      COUCHDB_PASSWORD: password
+    ports:
+      - "5984:5984"
+    volumes:
+      - couchdata:/opt/couchdb/data
+
+volumes:
+  couchdata:
+```
+
+- [ ] **Step 8: Create placeholder `src/main.ts`**
+
+```ts
+import { Plugin } from "obsidian";
+
+export default class ObsyncianPlugin extends Plugin {
+  async onload(): Promise<void> {
+    console.log("Obsyncian loaded");
+  }
+
+  onunload(): void {
+    console.log("Obsyncian unloaded");
+  }
+}
+```
+
+- [ ] **Step 9: Create `tests/smoke.test.ts`**
+
+```ts
+import { describe, it, expect } from "vitest";
+
+describe("smoke", () => {
+  it("runs the test suite", () => {
+    expect(1 + 1).toBe(2);
+  });
+});
+```
+
+- [ ] **Step 10: Confirm `.gitignore` contents**
+
+Ensure `.gitignore` contains at least:
+
+```
+node_modules/
+main.js
+*.js.map
+data.json
+.DS_Store
+```
+
+- [ ] **Step 11: Install and verify build + test**
+
+Run:
+```bash
+npm install
+npm test
+npm run build
+```
+Expected: `npm test` prints the smoke test passing; `npm run build` completes with no type errors and produces `main.js`.
+
+- [ ] **Step 12: Verify docker CouchDB comes up**
+
+Run:
+```bash
+docker compose up -d
+curl -s http://admin:password@localhost:5984/ | grep -q couchdb && echo "COUCHDB OK"
+docker compose down
+```
+Expected: prints `COUCHDB OK`.
+
+- [ ] **Step 13: Commit**
+
+```bash
+git add -A
+git commit -m "chore: scaffold obsyncian plugin (build, test, docker)"
+```
+
+---
+
+### Task 2: FileDoc model
+
+**Files:**
+- Create: `src/model/FileDoc.ts`
+- Test: `tests/model/FileDoc.test.ts`
+
+**Interfaces:**
+- Produces:
+  - `type FileType = "note"`
+  - `interface FileDoc { _id: string; _rev?: string; type: FileType; path: string; content: string; mtime: number; ctime: number; size: number; deleted?: boolean }`
+  - `function isNote(path: string): boolean`
+  - `function makeNoteDoc(path: string, content: string, stat: { mtime: number; ctime: number }): FileDoc`
+
+- [ ] **Step 1: Write the failing test**
+
+```ts
+// tests/model/FileDoc.test.ts
+import { describe, it, expect } from "vitest";
+import { isNote, makeNoteDoc } from "../../src/model/FileDoc";
+
+describe("isNote", () => {
+  it("accepts .md paths (case-insensitive)", () => {
+    expect(isNote("Notes/a.md")).toBe(true);
+    expect(isNote("A.MD")).toBe(true);
+  });
+  it("rejects non-md paths", () => {
+    expect(isNote("img/a.png")).toBe(false);
+    expect(isNote("folder")).toBe(false);
+  });
+});
+
+describe("makeNoteDoc", () => {
+  it("builds a note doc with _id=path and size=content length", () => {
+    const doc = makeNoteDoc("a.md", "hello", { mtime: 111, ctime: 100 });
+    expect(doc).toEqual({
+      _id: "a.md",
+      type: "note",
+      path: "a.md",
+      content: "hello",
+      mtime: 111,
+      ctime: 100,
+      size: 5,
+    });
+  });
+});
+```
+
+- [ ] **Step 2: Run test to verify it fails**
+
+Run: `npx vitest run tests/model/FileDoc.test.ts`
+Expected: FAIL — cannot find module `../../src/model/FileDoc`.
+
+- [ ] **Step 3: Write minimal implementation**
+
+```ts
+// src/model/FileDoc.ts
+export type FileType = "note";
+
+export interface FileDoc {
+  _id: string;
+  _rev?: string;
+  type: FileType;
+  path: string;
+  content: string;
+  mtime: number;
+  ctime: number;
+  size: number;
+  deleted?: boolean;
+}
+
+export function isNote(path: string): boolean {
+  return path.toLowerCase().endsWith(".md");
+}
+
+export function makeNoteDoc(
+  path: string,
+  content: string,
+  stat: { mtime: number; ctime: number }
+): FileDoc {
+  return {
+    _id: path,
+    type: "note",
+    path,
+    content,
+    mtime: stat.mtime,
+    ctime: stat.ctime,
+    size: content.length,
+  };
+}
+```
+
+- [ ] **Step 4: Run test to verify it passes**
+
+Run: `npx vitest run tests/model/FileDoc.test.ts`
+Expected: PASS (4 tests).
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add src/model/FileDoc.ts tests/model/FileDoc.test.ts
+git commit -m "feat: add FileDoc model and helpers"
+```
+
+---
+
+### Task 3: ChangeSuppressor (loop prevention)
+
+**Files:**
+- Create: `src/vault/ChangeSuppressor.ts`
+- Test: `tests/vault/ChangeSuppressor.test.ts`
+
+**Interfaces:**
+- Produces:
+  - `class ChangeSuppressor { suppress(path: string): void; consume(path: string): boolean }`
+  - `suppress` marks that the next vault event for `path` was self-inflicted (from a DB→vault write). `consume` returns true exactly once per `suppress` call and clears that mark, so the echoed vault event is ignored instead of looping back into the DB.
+
+- [ ] **Step 1: Write the failing test**
+
+```ts
+// tests/vault/ChangeSuppressor.test.ts
+import { describe, it, expect } from "vitest";
+import { ChangeSuppressor } from "../../src/vault/ChangeSuppressor";
+
+describe("ChangeSuppressor", () => {
+  it("consume returns false when nothing suppressed", () => {
+    const s = new ChangeSuppressor();
+    expect(s.consume("a.md")).toBe(false);
+  });
+
+  it("consume returns true once per suppress, then false", () => {
+    const s = new ChangeSuppressor();
+    s.suppress("a.md");
+    expect(s.consume("a.md")).toBe(true);
+    expect(s.consume("a.md")).toBe(false);
+  });
+
+  it("counts stacked suppressions", () => {
+    const s = new ChangeSuppressor();
+    s.suppress("a.md");
+    s.suppress("a.md");
+    expect(s.consume("a.md")).toBe(true);
+    expect(s.consume("a.md")).toBe(true);
+    expect(s.consume("a.md")).toBe(false);
+  });
+
+  it("tracks paths independently", () => {
+    const s = new ChangeSuppressor();
+    s.suppress("a.md");
+    expect(s.consume("b.md")).toBe(false);
+    expect(s.consume("a.md")).toBe(true);
+  });
+});
+```
+
+- [ ] **Step 2: Run test to verify it fails**
+
+Run: `npx vitest run tests/vault/ChangeSuppressor.test.ts`
+Expected: FAIL — cannot find module.
+
+- [ ] **Step 3: Write minimal implementation**
+
+```ts
+// src/vault/ChangeSuppressor.ts
+export class ChangeSuppressor {
+  private suppressed = new Map<string, number>();
+
+  suppress(path: string): void {
+    this.suppressed.set(path, (this.suppressed.get(path) ?? 0) + 1);
+  }
+
+  consume(path: string): boolean {
+    const n = this.suppressed.get(path) ?? 0;
+    if (n <= 0) return false;
+    if (n === 1) this.suppressed.delete(path);
+    else this.suppressed.set(path, n - 1);
+    return true;
+  }
+}
+```
+
+- [ ] **Step 4: Run test to verify it passes**
+
+Run: `npx vitest run tests/vault/ChangeSuppressor.test.ts`
+Expected: PASS (4 tests).
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add src/vault/ChangeSuppressor.ts tests/vault/ChangeSuppressor.test.ts
+git commit -m "feat: add ChangeSuppressor for sync loop prevention"
+```
+
+---
+
+### Task 4: LocalDatabase (PouchDB wrapper)
+
+**Files:**
+- Create: `src/db/LocalDatabase.ts`
+- Create: `tests/helpers/pouch.ts`
+- Test: `tests/db/LocalDatabase.test.ts`
+
+**Interfaces:**
+- Consumes: `FileDoc` from Task 2.
+- Produces:
+  - `class LocalDatabase` constructed as `new LocalDatabase(db: PouchDB.Database)`
+  - `putFile(doc: FileDoc): Promise<FileDoc>` — upsert; fills `_rev` on updates, returns stored doc with new `_rev`.
+  - `getFile(id: string): Promise<FileDoc | null>` — null on 404.
+  - `deleteFile(id: string): Promise<void>` — soft delete (sets `deleted: true`, clears content).
+  - `allFiles(): Promise<FileDoc[]>` — all note docs including soft-deleted.
+  - `onChange(cb: (doc: FileDoc) => void): () => void` — live changes feed for note docs; returns unsubscribe.
+- The test helper `createMemoryPouch(name?: string): PouchDB.Database` builds a memory-adapter PouchDB with the replication plugin registered.
+
+- [ ] **Step 1: Write the test helper**
+
+```ts
+// tests/helpers/pouch.ts
+import PouchDB from "pouchdb-core";
+import memory from "pouchdb-adapter-memory";
+import replication from "pouchdb-replication";
+
+PouchDB.plugin(memory).plugin(replication);
+
+let counter = 0;
+
+export function createMemoryPouch(name?: string): PouchDB.Database {
+  const dbName = name ?? `test-${Date.now()}-${counter++}`;
+  return new PouchDB(dbName, { adapter: "memory" });
+}
+
+export { PouchDB };
+```
+
+- [ ] **Step 2: Write the failing test**
+
+```ts
+// tests/db/LocalDatabase.test.ts
+import { describe, it, expect } from "vitest";
+import { LocalDatabase } from "../../src/db/LocalDatabase";
+import { makeNoteDoc } from "../../src/model/FileDoc";
+import { createMemoryPouch } from "../helpers/pouch";
+
+describe("LocalDatabase", () => {
+  it("puts and gets a note doc", async () => {
+    const db = new LocalDatabase(createMemoryPouch());
+    const stored = await db.putFile(makeNoteDoc("a.md", "hi", { mtime: 1, ctime: 1 }));
+    expect(stored._rev).toBeDefined();
+    const got = await db.getFile("a.md");
+    expect(got?.content).toBe("hi");
+  });
+
+  it("getFile returns null for missing doc", async () => {
+    const db = new LocalDatabase(createMemoryPouch());
+    expect(await db.getFile("nope.md")).toBeNull();
+  });
+
+  it("updates an existing doc without conflict", async () => {
+    const db = new LocalDatabase(createMemoryPouch());
+    await db.putFile(makeNoteDoc("a.md", "one", { mtime: 1, ctime: 1 }));
+    await db.putFile(makeNoteDoc("a.md", "two", { mtime: 2, ctime: 1 }));
+    const got = await db.getFile("a.md");
+    expect(got?.content).toBe("two");
+  });
+
+  it("soft-deletes a doc", async () => {
+    const db = new LocalDatabase(createMemoryPouch());
+    await db.putFile(makeNoteDoc("a.md", "hi", { mtime: 1, ctime: 1 }));
+    await db.deleteFile("a.md");
+    const got = await db.getFile("a.md");
+    expect(got?.deleted).toBe(true);
+    expect(got?.content).toBe("");
+  });
+
+  it("allFiles returns note docs including deleted", async () => {
+    const db = new LocalDatabase(createMemoryPouch());
+    await db.putFile(makeNoteDoc("a.md", "hi", { mtime: 1, ctime: 1 }));
+    await db.putFile(makeNoteDoc("b.md", "yo", { mtime: 1, ctime: 1 }));
+    await db.deleteFile("b.md");
+    const all = await db.allFiles();
+    expect(all.map((d) => d._id).sort()).toEqual(["a.md", "b.md"]);
+  });
+
+  it("onChange fires for note doc writes", async () => {
+    const db = new LocalDatabase(createMemoryPouch());
+    const seen: string[] = [];
+    const unsub = db.onChange((d) => seen.push(d._id));
+    await db.putFile(makeNoteDoc("a.md", "hi", { mtime: 1, ctime: 1 }));
+    await new Promise((r) => setTimeout(r, 100));
+    unsub();
+    expect(seen).toContain("a.md");
+  });
+});
+```
+
+- [ ] **Step 3: Run test to verify it fails**
+
+Run: `npx vitest run tests/db/LocalDatabase.test.ts`
+Expected: FAIL — cannot find module `../../src/db/LocalDatabase`.
+
+- [ ] **Step 4: Write minimal implementation**
+
+```ts
+// src/db/LocalDatabase.ts
+import type PouchDB from "pouchdb-core";
+import { FileDoc } from "../model/FileDoc";
+
+export class LocalDatabase {
+  private changesFeed: PouchDB.Core.Changes<FileDoc> | null = null;
+
+  constructor(private db: PouchDB.Database) {}
+
+  async putFile(doc: FileDoc): Promise<FileDoc> {
+    const existing = await this.getFile(doc._id);
+    const toPut: FileDoc = existing ? { ...doc, _rev: existing._rev } : { ...doc };
+    const res = await this.db.put(toPut as PouchDB.Core.PutDocument<FileDoc>);
+    return { ...toPut, _rev: res.rev };
+  }
+
+  async getFile(id: string): Promise<FileDoc | null> {
+    try {
+      return await this.db.get<FileDoc>(id);
+    } catch (e) {
+      if ((e as PouchDB.Core.Error).status === 404) return null;
+      throw e;
+    }
+  }
+
+  async deleteFile(id: string): Promise<void> {
+    const existing = await this.getFile(id);
+    if (!existing || existing.deleted) return;
+    await this.db.put({
+      ...existing,
+      deleted: true,
+      content: "",
+      size: 0,
+      mtime: Date.now(),
+    } as PouchDB.Core.PutDocument<FileDoc>);
+  }
+
+  async allFiles(): Promise<FileDoc[]> {
+    const res = await this.db.allDocs<FileDoc>({ include_docs: true });
+    return res.rows
+      .map((r) => r.doc)
+      .filter((d): d is FileDoc => !!d && (d as FileDoc).type === "note");
+  }
+
+  onChange(cb: (doc: FileDoc) => void): () => void {
+    this.changesFeed = this.db
+      .changes<FileDoc>({ since: "now", live: true, include_docs: true })
+      .on("change", (change) => {
+        const doc = change.doc as FileDoc | undefined;
+        if (doc && doc.type === "note") cb(doc);
+      });
+    return () => this.changesFeed?.cancel();
+  }
+}
+```
+
+- [ ] **Step 5: Run test to verify it passes**
+
+Run: `npx vitest run tests/db/LocalDatabase.test.ts`
+Expected: PASS (6 tests).
+
+- [ ] **Step 6: Commit**
+
+```bash
+git add src/db/LocalDatabase.ts tests/helpers/pouch.ts tests/db/LocalDatabase.test.ts
+git commit -m "feat: add LocalDatabase PouchDB wrapper"
+```
+
+---
+
+### Task 5: Replicator (live sync + status + testConnection)
+
+**Files:**
+- Create: `src/db/Replicator.ts`
+- Test: `tests/db/Replicator.test.ts`
+
+**Interfaces:**
+- Consumes: injected `PouchDB.Database` local and remote handles; `createMemoryPouch` in tests.
+- Produces:
+  - `type SyncStatus = "idle" | "connecting" | "active" | "paused" | "error"`
+  - `class Replicator` constructed as `new Replicator(local: PouchDB.Database, remote: PouchDB.Database)`
+  - `start(): void` — begins `local.sync(remote, { live: true, retry: true })`.
+  - `stop(): void` — cancels sync, emits `idle`.
+  - `onStatus(cb: (s: SyncStatus, detail?: string) => void): () => void`
+  - `testConnection(): Promise<{ ok: boolean; error?: string }>` — calls `remote.info()`.
+
+- [ ] **Step 1: Write the failing test**
+
+```ts
+// tests/db/Replicator.test.ts
+import { describe, it, expect } from "vitest";
+import { Replicator } from "../../src/db/Replicator";
+import { LocalDatabase } from "../../src/db/LocalDatabase";
+import { makeNoteDoc } from "../../src/model/FileDoc";
+import { createMemoryPouch } from "../helpers/pouch";
+
+async function waitFor(fn: () => Promise<boolean>, timeoutMs = 3000): Promise<void> {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    if (await fn()) return;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  throw new Error("timeout waiting for condition");
+}
+
+describe("Replicator", () => {
+  it("testConnection returns ok for a reachable db", async () => {
+    const remote = createMemoryPouch();
+    const rep = new Replicator(createMemoryPouch(), remote);
+    expect(await rep.testConnection()).toEqual({ ok: true });
+  });
+
+  it("live-syncs a doc from remote to local", async () => {
+    const localPouch = createMemoryPouch();
+    const remotePouch = createMemoryPouch();
+    const localDb = new LocalDatabase(localPouch);
+    const remoteDb = new LocalDatabase(remotePouch);
+
+    const rep = new Replicator(localPouch, remotePouch);
+    rep.start();
+
+    await remoteDb.putFile(makeNoteDoc("a.md", "from remote", { mtime: 1, ctime: 1 }));
+
+    await waitFor(async () => (await localDb.getFile("a.md"))?.content === "from remote");
+    rep.stop();
+  });
+
+  it("emits status transitions", async () => {
+    const statuses: string[] = [];
+    const rep = new Replicator(createMemoryPouch(), createMemoryPouch());
+    rep.onStatus((s) => statuses.push(s));
+    rep.start();
+    await new Promise((r) => setTimeout(r, 200));
+    rep.stop();
+    expect(statuses).toContain("connecting");
+    expect(statuses).toContain("idle");
+  });
+});
+```
+
+- [ ] **Step 2: Run test to verify it fails**
+
+Run: `npx vitest run tests/db/Replicator.test.ts`
+Expected: FAIL — cannot find module `../../src/db/Replicator`.
+
+- [ ] **Step 3: Write minimal implementation**
+
+```ts
+// src/db/Replicator.ts
+import type PouchDB from "pouchdb-core";
+
+export type SyncStatus = "idle" | "connecting" | "active" | "paused" | "error";
+
+export class Replicator {
+  private handler: PouchDB.Replication.Sync<object> | null = null;
+  private statusHandlers = new Set<(s: SyncStatus, detail?: string) => void>();
+
+  constructor(private local: PouchDB.Database, private remote: PouchDB.Database) {}
+
+  onStatus(cb: (s: SyncStatus, detail?: string) => void): () => void {
+    this.statusHandlers.add(cb);
+    return () => this.statusHandlers.delete(cb);
+  }
+
+  private emit(s: SyncStatus, detail?: string): void {
+    for (const h of this.statusHandlers) h(s, detail);
+  }
+
+  start(): void {
+    if (this.handler) return;
+    this.emit("connecting");
+    this.handler = this.local
+      .sync(this.remote, { live: true, retry: true })
+      .on("active", () => this.emit("active"))
+      .on("paused", (err?: unknown) =>
+        err ? this.emit("error", String(err)) : this.emit("paused")
+      )
+      .on("denied", (err: unknown) => this.emit("error", String(err)))
+      .on("error", (err: unknown) => this.emit("error", String(err)));
+  }
+
+  stop(): void {
+    this.handler?.cancel();
+    this.handler = null;
+    this.emit("idle");
+  }
+
+  async testConnection(): Promise<{ ok: boolean; error?: string }> {
+    try {
+      await this.remote.info();
+      return { ok: true };
+    } catch (e) {
+      return { ok: false, error: String(e) };
+    }
+  }
+}
+```
+
+- [ ] **Step 4: Run test to verify it passes**
+
+Run: `npx vitest run tests/db/Replicator.test.ts`
+Expected: PASS (3 tests).
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add src/db/Replicator.ts tests/db/Replicator.test.ts
+git commit -m "feat: add Replicator for live CouchDB sync"
+```
+
+---
+
+### Task 6: VaultAdapter interface, fake, and Obsidian implementation
+
+**Files:**
+- Create: `src/vault/VaultAdapter.ts`
+- Create: `src/vault/ObsidianVaultAdapter.ts`
+- Create: `tests/helpers/FakeVaultAdapter.ts`
+- Test: `tests/helpers/FakeVaultAdapter.test.ts`
+
+**Interfaces:**
+- Produces:
+  - `interface FileStat { mtime: number; ctime: number; size: number }`
+  - `interface VaultAdapter { read(path): Promise<string>; stat(path): Promise<FileStat>; write(path, content): Promise<void>; delete(path): Promise<void>; exists(path): Promise<boolean>; listNotes(): Promise<string[]> }`
+  - `class FakeVaultAdapter implements VaultAdapter` (in-memory, for tests; also exposes `now` clock).
+  - `class ObsidianVaultAdapter implements VaultAdapter` (wraps Obsidian `Vault`; not unit-tested — manual test in Task 12).
+- `write` creates the file if missing, otherwise modifies it. `listNotes` returns `.md` paths only.
+
+- [ ] **Step 1: Write the failing test for the fake**
+
+```ts
+// tests/helpers/FakeVaultAdapter.test.ts
+import { describe, it, expect } from "vitest";
+import { FakeVaultAdapter } from "./FakeVaultAdapter";
+
+describe("FakeVaultAdapter", () => {
+  it("write then read round-trips", async () => {
+    const a = new FakeVaultAdapter();
+    await a.write("a.md", "hello");
+    expect(await a.read("a.md")).toBe("hello");
+    expect(await a.exists("a.md")).toBe(true);
+  });
+
+  it("stat reports size and mtime", async () => {
+    const a = new FakeVaultAdapter();
+    a.now = 500;
+    await a.write("a.md", "hello");
+    const s = await a.stat("a.md");
+    expect(s.size).toBe(5);
+    expect(s.mtime).toBe(500);
+  });
+
+  it("delete removes the file", async () => {
+    const a = new FakeVaultAdapter();
+    await a.write("a.md", "hi");
+    await a.delete("a.md");
+    expect(await a.exists("a.md")).toBe(false);
+  });
+
+  it("listNotes returns only .md paths", async () => {
+    const a = new FakeVaultAdapter();
+    await a.write("a.md", "1");
+    await a.write("img/p.png", "2");
+    expect(await a.listNotes()).toEqual(["a.md"]);
+  });
+});
+```
+
+- [ ] **Step 2: Run test to verify it fails**
+
+Run: `npx vitest run tests/helpers/FakeVaultAdapter.test.ts`
+Expected: FAIL — cannot find module `./FakeVaultAdapter`.
+
+- [ ] **Step 3: Write the `VaultAdapter` interface**
+
+```ts
+// src/vault/VaultAdapter.ts
+export interface FileStat {
+  mtime: number;
+  ctime: number;
+  size: number;
+}
+
+export interface VaultAdapter {
+  read(path: string): Promise<string>;
+  stat(path: string): Promise<FileStat>;
+  write(path: string, content: string): Promise<void>;
+  delete(path: string): Promise<void>;
+  exists(path: string): Promise<boolean>;
+  listNotes(): Promise<string[]>;
+}
+```
+
+- [ ] **Step 4: Write the fake**
+
+```ts
+// tests/helpers/FakeVaultAdapter.ts
+import { FileStat, VaultAdapter } from "../../src/vault/VaultAdapter";
+import { isNote } from "../../src/model/FileDoc";
+
+interface Entry {
+  content: string;
+  mtime: number;
+  ctime: number;
+}
+
+export class FakeVaultAdapter implements VaultAdapter {
+  private files = new Map<string, Entry>();
+  now = 1;
+
+  async read(path: string): Promise<string> {
+    const e = this.files.get(path);
+    if (!e) throw new Error(`not found: ${path}`);
+    return e.content;
+  }
+
+  async stat(path: string): Promise<FileStat> {
+    const e = this.files.get(path);
+    if (!e) throw new Error(`not found: ${path}`);
+    return { mtime: e.mtime, ctime: e.ctime, size: e.content.length };
+  }
+
+  async write(path: string, content: string): Promise<void> {
+    const existing = this.files.get(path);
+    this.files.set(path, {
+      content,
+      mtime: this.now,
+      ctime: existing?.ctime ?? this.now,
+    });
+  }
+
+  async delete(path: string): Promise<void> {
+    this.files.delete(path);
+  }
+
+  async exists(path: string): Promise<boolean> {
+    return this.files.has(path);
+  }
+
+  async listNotes(): Promise<string[]> {
+    return [...this.files.keys()].filter(isNote);
+  }
+}
+```
+
+- [ ] **Step 5: Run test to verify it passes**
+
+Run: `npx vitest run tests/helpers/FakeVaultAdapter.test.ts`
+Expected: PASS (4 tests).
+
+- [ ] **Step 6: Write the Obsidian implementation (manual-tested)**
+
+```ts
+// src/vault/ObsidianVaultAdapter.ts
+import { TFile, Vault } from "obsidian";
+import { FileStat, VaultAdapter } from "./VaultAdapter";
+import { isNote } from "../model/FileDoc";
+
+export class ObsidianVaultAdapter implements VaultAdapter {
+  constructor(private vault: Vault) {}
+
+  private getFile(path: string): TFile | null {
+    const f = this.vault.getAbstractFileByPath(path);
+    return f instanceof TFile ? f : null;
+  }
+
+  async read(path: string): Promise<string> {
+    const f = this.getFile(path);
+    if (!f) throw new Error(`not found: ${path}`);
+    return this.vault.read(f);
+  }
+
+  async stat(path: string): Promise<FileStat> {
+    const f = this.getFile(path);
+    if (!f) throw new Error(`not found: ${path}`);
+    return { mtime: f.stat.mtime, ctime: f.stat.ctime, size: f.stat.size };
+  }
+
+  async write(path: string, content: string): Promise<void> {
+    const f = this.getFile(path);
+    if (f) {
+      await this.vault.modify(f, content);
+    } else {
+      const dir = path.split("/").slice(0, -1).join("/");
+      if (dir && !this.vault.getAbstractFileByPath(dir)) {
+        await this.vault.createFolder(dir).catch(() => undefined);
+      }
+      await this.vault.create(path, content);
+    }
+  }
+
+  async delete(path: string): Promise<void> {
+    const f = this.getFile(path);
+    if (f) await this.vault.delete(f);
+  }
+
+  async exists(path: string): Promise<boolean> {
+    return this.getFile(path) !== null;
+  }
+
+  async listNotes(): Promise<string[]> {
+    return this.vault.getMarkdownFiles().map((f) => f.path).filter(isNote);
+  }
+}
+```
+
+- [ ] **Step 7: Verify it compiles**
+
+Run: `npx tsc -noEmit -skipLibCheck`
+Expected: no errors.
+
+- [ ] **Step 8: Commit**
+
+```bash
+git add src/vault/VaultAdapter.ts src/vault/ObsidianVaultAdapter.ts tests/helpers/FakeVaultAdapter.ts tests/helpers/FakeVaultAdapter.test.ts
+git commit -m "feat: add VaultAdapter interface, fake, and Obsidian adapter"
+```
+
+---
+
+### Task 7: VaultWatcher (vault events → DB)
+
+**Files:**
+- Create: `src/vault/VaultWatcher.ts`
+- Test: `tests/vault/VaultWatcher.test.ts`
+
+**Interfaces:**
+- Consumes: `LocalDatabase` (Task 4), `VaultAdapter` (Task 6), `ChangeSuppressor` (Task 3), `makeNoteDoc`/`isNote` (Task 2).
+- Produces:
+  - `class VaultWatcher` constructed as `new VaultWatcher(db: LocalDatabase, adapter: VaultAdapter, suppressor: ChangeSuppressor)`
+  - `onCreateOrModify(path: string): Promise<void>` — reads file, upserts note doc; ignores non-notes and suppressed paths.
+  - `onDelete(path: string): Promise<void>` — soft-deletes note doc; ignores non-notes and suppressed paths.
+  - `onRename(oldPath: string, newPath: string): Promise<void>` — delete old + create new.
+
+- [ ] **Step 1: Write the failing test**
+
+```ts
+// tests/vault/VaultWatcher.test.ts
+import { describe, it, expect } from "vitest";
+import { VaultWatcher } from "../../src/vault/VaultWatcher";
+import { LocalDatabase } from "../../src/db/LocalDatabase";
+import { ChangeSuppressor } from "../../src/vault/ChangeSuppressor";
+import { createMemoryPouch } from "../helpers/pouch";
+import { FakeVaultAdapter } from "../helpers/FakeVaultAdapter";
+
+function setup() {
+  const db = new LocalDatabase(createMemoryPouch());
+  const adapter = new FakeVaultAdapter();
+  const suppressor = new ChangeSuppressor();
+  const watcher = new VaultWatcher(db, adapter, suppressor);
+  return { db, adapter, suppressor, watcher };
+}
+
+describe("VaultWatcher", () => {
+  it("onCreateOrModify writes a note into the DB", async () => {
+    const { db, adapter, watcher } = setup();
+    await adapter.write("a.md", "hello");
+    await watcher.onCreateOrModify("a.md");
+    expect((await db.getFile("a.md"))?.content).toBe("hello");
+  });
+
+  it("ignores non-note paths", async () => {
+    const { db, adapter, watcher } = setup();
+    await adapter.write("img/p.png", "x");
+    await watcher.onCreateOrModify("img/p.png");
+    expect(await db.getFile("img/p.png")).toBeNull();
+  });
+
+  it("skips suppressed paths (self-inflicted echo)", async () => {
+    const { db, adapter, suppressor, watcher } = setup();
+    await adapter.write("a.md", "hello");
+    suppressor.suppress("a.md");
+    await watcher.onCreateOrModify("a.md");
+    expect(await db.getFile("a.md")).toBeNull();
+  });
+
+  it("onDelete soft-deletes the note doc", async () => {
+    const { db, adapter, watcher } = setup();
+    await adapter.write("a.md", "hello");
+    await watcher.onCreateOrModify("a.md");
+    await watcher.onDelete("a.md");
+    expect((await db.getFile("a.md"))?.deleted).toBe(true);
+  });
+
+  it("onRename deletes old doc and creates new", async () => {
+    const { db, adapter, watcher } = setup();
+    await adapter.write("a.md", "hello");
+    await watcher.onCreateOrModify("a.md");
+    await adapter.delete("a.md");
+    await adapter.write("b.md", "hello");
+    await watcher.onRename("a.md", "b.md");
+    expect((await db.getFile("a.md"))?.deleted).toBe(true);
+    expect((await db.getFile("b.md"))?.content).toBe("hello");
+  });
+});
+```
+
+- [ ] **Step 2: Run test to verify it fails**
+
+Run: `npx vitest run tests/vault/VaultWatcher.test.ts`
+Expected: FAIL — cannot find module `../../src/vault/VaultWatcher`.
+
+- [ ] **Step 3: Write minimal implementation**
+
+```ts
+// src/vault/VaultWatcher.ts
+import { LocalDatabase } from "../db/LocalDatabase";
+import { VaultAdapter } from "./VaultAdapter";
+import { ChangeSuppressor } from "./ChangeSuppressor";
+import { isNote, makeNoteDoc } from "../model/FileDoc";
+
+export class VaultWatcher {
+  constructor(
+    private db: LocalDatabase,
+    private adapter: VaultAdapter,
+    private suppressor: ChangeSuppressor
+  ) {}
+
+  async onCreateOrModify(path: string): Promise<void> {
+    if (!isNote(path)) return;
+    if (this.suppressor.consume(path)) return;
+    const content = await this.adapter.read(path);
+    const stat = await this.adapter.stat(path);
+    await this.db.putFile(makeNoteDoc(path, content, stat));
+  }
+
+  async onDelete(path: string): Promise<void> {
+    if (!isNote(path)) return;
+    if (this.suppressor.consume(path)) return;
+    await this.db.deleteFile(path);
+  }
+
+  async onRename(oldPath: string, newPath: string): Promise<void> {
+    if (isNote(oldPath) && !this.suppressor.consume(oldPath)) {
+      await this.db.deleteFile(oldPath);
+    }
+    if (isNote(newPath) && !this.suppressor.consume(newPath)) {
+      const content = await this.adapter.read(newPath);
+      const stat = await this.adapter.stat(newPath);
+      await this.db.putFile(makeNoteDoc(newPath, content, stat));
+    }
+  }
+}
+```
+
+- [ ] **Step 4: Run test to verify it passes**
+
+Run: `npx vitest run tests/vault/VaultWatcher.test.ts`
+Expected: PASS (5 tests).
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add src/vault/VaultWatcher.ts tests/vault/VaultWatcher.test.ts
+git commit -m "feat: add VaultWatcher (vault events to DB)"
+```
+
+---
+
+### Task 8: VaultWriter (DB changes → vault)
+
+**Files:**
+- Create: `src/vault/VaultWriter.ts`
+- Test: `tests/vault/VaultWriter.test.ts`
+
+**Interfaces:**
+- Consumes: `VaultAdapter` (Task 6), `ChangeSuppressor` (Task 3), `FileDoc`/`isNote` (Task 2).
+- Produces:
+  - `class VaultWriter` constructed as `new VaultWriter(adapter: VaultAdapter, suppressor: ChangeSuppressor)`
+  - `apply(doc: FileDoc): Promise<void>` — writes/deletes the vault file to match the doc. Suppresses the resulting vault event. Skips write when vault content already equals doc content (defense against loops). Ignores non-notes.
+
+- [ ] **Step 1: Write the failing test**
+
+```ts
+// tests/vault/VaultWriter.test.ts
+import { describe, it, expect } from "vitest";
+import { VaultWriter } from "../../src/vault/VaultWriter";
+import { ChangeSuppressor } from "../../src/vault/ChangeSuppressor";
+import { FakeVaultAdapter } from "../helpers/FakeVaultAdapter";
+import { makeNoteDoc, FileDoc } from "../../src/model/FileDoc";
+
+function deletedDoc(path: string): FileDoc {
+  return { _id: path, type: "note", path, content: "", mtime: 9, ctime: 1, size: 0, deleted: true };
+}
+
+describe("VaultWriter", () => {
+  it("apply creates a new note in the vault", async () => {
+    const adapter = new FakeVaultAdapter();
+    const writer = new VaultWriter(adapter, new ChangeSuppressor());
+    await writer.apply(makeNoteDoc("a.md", "hello", { mtime: 1, ctime: 1 }));
+    expect(await adapter.read("a.md")).toBe("hello");
+  });
+
+  it("apply suppresses the echoed event", async () => {
+    const adapter = new FakeVaultAdapter();
+    const suppressor = new ChangeSuppressor();
+    const writer = new VaultWriter(adapter, suppressor);
+    await writer.apply(makeNoteDoc("a.md", "hello", { mtime: 1, ctime: 1 }));
+    expect(suppressor.consume("a.md")).toBe(true);
+  });
+
+  it("apply skips write when content already matches (no suppression)", async () => {
+    const adapter = new FakeVaultAdapter();
+    const suppressor = new ChangeSuppressor();
+    const writer = new VaultWriter(adapter, suppressor);
+    await adapter.write("a.md", "hello");
+    await writer.apply(makeNoteDoc("a.md", "hello", { mtime: 1, ctime: 1 }));
+    expect(suppressor.consume("a.md")).toBe(false);
+  });
+
+  it("apply deletes the vault file for a deleted doc", async () => {
+    const adapter = new FakeVaultAdapter();
+    const writer = new VaultWriter(adapter, new ChangeSuppressor());
+    await adapter.write("a.md", "hello");
+    await writer.apply(deletedDoc("a.md"));
+    expect(await adapter.exists("a.md")).toBe(false);
+  });
+
+  it("apply ignores non-note docs", async () => {
+    const adapter = new FakeVaultAdapter();
+    const writer = new VaultWriter(adapter, new ChangeSuppressor());
+    const doc: FileDoc = { _id: "p.png", type: "note", path: "p.png", content: "x", mtime: 1, ctime: 1, size: 1 };
+    await writer.apply(doc);
+    expect(await adapter.exists("p.png")).toBe(false);
+  });
+});
+```
+
+- [ ] **Step 2: Run test to verify it fails**
+
+Run: `npx vitest run tests/vault/VaultWriter.test.ts`
+Expected: FAIL — cannot find module `../../src/vault/VaultWriter`.
+
+- [ ] **Step 3: Write minimal implementation**
+
+```ts
+// src/vault/VaultWriter.ts
+import { VaultAdapter } from "./VaultAdapter";
+import { ChangeSuppressor } from "./ChangeSuppressor";
+import { FileDoc, isNote } from "../model/FileDoc";
+
+export class VaultWriter {
+  constructor(
+    private adapter: VaultAdapter,
+    private suppressor: ChangeSuppressor
+  ) {}
+
+  async apply(doc: FileDoc): Promise<void> {
+    if (!isNote(doc.path)) return;
+
+    if (doc.deleted) {
+      if (await this.adapter.exists(doc.path)) {
+        this.suppressor.suppress(doc.path);
+        await this.adapter.delete(doc.path);
+      }
+      return;
+    }
+
+    if (await this.adapter.exists(doc.path)) {
+      const current = await this.adapter.read(doc.path);
+      if (current === doc.content) return;
+    }
+
+    this.suppressor.suppress(doc.path);
+    await this.adapter.write(doc.path, doc.content);
+  }
+}
+```
+
+- [ ] **Step 4: Run test to verify it passes**
+
+Run: `npx vitest run tests/vault/VaultWriter.test.ts`
+Expected: PASS (5 tests).
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add src/vault/VaultWriter.ts tests/vault/VaultWriter.test.ts
+git commit -m "feat: add VaultWriter (DB changes to vault)"
+```
+
+---
+
+### Task 9: Reconciler (startup reconciliation)
+
+**Files:**
+- Create: `src/sync/Reconciler.ts`
+- Test: `tests/sync/Reconciler.test.ts`
+
+**Interfaces:**
+- Consumes: `LocalDatabase` (Task 4), `VaultAdapter` (Task 6), `VaultWatcher` (Task 7), `VaultWriter` (Task 8).
+- Produces:
+  - `class Reconciler` constructed as `new Reconciler(db: LocalDatabase, adapter: VaultAdapter, watcher: VaultWatcher, writer: VaultWriter)`
+  - `run(): Promise<void>` — on startup, brings vault and DB into agreement by mtime: newer-in-vault notes are pushed to the DB (via `watcher.onCreateOrModify`); newer-in-DB or DB-only notes are written to the vault (via `writer.apply`); DB deletions are applied to the vault.
+
+- [ ] **Step 1: Write the failing test**
+
+```ts
+// tests/sync/Reconciler.test.ts
+import { describe, it, expect } from "vitest";
+import { Reconciler } from "../../src/sync/Reconciler";
+import { LocalDatabase } from "../../src/db/LocalDatabase";
+import { VaultWatcher } from "../../src/vault/VaultWatcher";
+import { VaultWriter } from "../../src/vault/VaultWriter";
+import { ChangeSuppressor } from "../../src/vault/ChangeSuppressor";
+import { createMemoryPouch } from "../helpers/pouch";
+import { FakeVaultAdapter } from "../helpers/FakeVaultAdapter";
+import { makeNoteDoc } from "../../src/model/FileDoc";
+
+function setup() {
+  const db = new LocalDatabase(createMemoryPouch());
+  const adapter = new FakeVaultAdapter();
+  const suppressor = new ChangeSuppressor();
+  const watcher = new VaultWatcher(db, adapter, suppressor);
+  const writer = new VaultWriter(adapter, suppressor);
+  const reconciler = new Reconciler(db, adapter, watcher, writer);
+  return { db, adapter, watcher, writer, reconciler };
+}
+
+describe("Reconciler", () => {
+  it("pushes a vault-only note into the DB", async () => {
+    const { db, adapter, reconciler } = setup();
+    adapter.now = 10;
+    await adapter.write("a.md", "hello");
+    await reconciler.run();
+    expect((await db.getFile("a.md"))?.content).toBe("hello");
+  });
+
+  it("writes a DB-only note into the vault", async () => {
+    const { db, adapter, reconciler } = setup();
+    await db.putFile(makeNoteDoc("a.md", "from db", { mtime: 5, ctime: 5 }));
+    await reconciler.run();
+    expect(await adapter.read("a.md")).toBe("from db");
+  });
+
+  it("DB newer than vault overwrites the vault", async () => {
+    const { db, adapter, reconciler } = setup();
+    adapter.now = 1;
+    await adapter.write("a.md", "old");
+    await db.putFile(makeNoteDoc("a.md", "new", { mtime: 100, ctime: 1 }));
+    await reconciler.run();
+    expect(await adapter.read("a.md")).toBe("new");
+  });
+
+  it("applies a DB deletion to the vault", async () => {
+    const { db, adapter, reconciler } = setup();
+    adapter.now = 1;
+    await adapter.write("a.md", "hello");
+    await db.putFile(makeNoteDoc("a.md", "hello", { mtime: 1, ctime: 1 }));
+    await db.deleteFile("a.md");
+    await reconciler.run();
+    expect(await adapter.exists("a.md")).toBe(false);
+  });
+});
+```
+
+- [ ] **Step 2: Run test to verify it fails**
+
+Run: `npx vitest run tests/sync/Reconciler.test.ts`
+Expected: FAIL — cannot find module `../../src/sync/Reconciler`.
+
+- [ ] **Step 3: Write minimal implementation**
+
+```ts
+// src/sync/Reconciler.ts
+import { LocalDatabase } from "../db/LocalDatabase";
+import { VaultAdapter } from "../vault/VaultAdapter";
+import { VaultWatcher } from "../vault/VaultWatcher";
+import { VaultWriter } from "../vault/VaultWriter";
+
+export class Reconciler {
+  constructor(
+    private db: LocalDatabase,
+    private adapter: VaultAdapter,
+    private watcher: VaultWatcher,
+    private writer: VaultWriter
+  ) {}
+
+  async run(): Promise<void> {
+    const notePaths = await this.adapter.listNotes();
+    const noteSet = new Set(notePaths);
+    const dbDocs = await this.db.allFiles();
+    const dbById = new Map(dbDocs.map((d) => [d._id, d]));
+
+    // Vault -> DB: push notes that are new or newer on disk.
+    for (const path of notePaths) {
+      const stat = await this.adapter.stat(path);
+      const doc = dbById.get(path);
+      if (!doc || doc.deleted || stat.mtime > doc.mtime) {
+        await this.watcher.onCreateOrModify(path);
+      }
+    }
+
+    // DB -> Vault: apply deletions, DB-only notes, and DB-newer notes.
+    for (const doc of dbDocs) {
+      if (doc.deleted) {
+        await this.writer.apply(doc);
+        continue;
+      }
+      if (!noteSet.has(doc.path)) {
+        await this.writer.apply(doc);
+        continue;
+      }
+      const stat = await this.adapter.stat(doc.path);
+      if (doc.mtime > stat.mtime) {
+        await this.writer.apply(doc);
+      }
+    }
+  }
+}
+```
+
+- [ ] **Step 4: Run test to verify it passes**
+
+Run: `npx vitest run tests/sync/Reconciler.test.ts`
+Expected: PASS (4 tests).
+
+- [ ] **Step 5: Run the full suite**
+
+Run: `npm test`
+Expected: all tests across all files PASS.
+
+- [ ] **Step 6: Commit**
+
+```bash
+git add src/sync/Reconciler.ts tests/sync/Reconciler.test.ts
+git commit -m "feat: add startup Reconciler"
+```
+
+---
+
+### Task 10: Settings model & Settings tab
+
+**Files:**
+- Create: `src/settings.ts`
+- Create: `src/SettingsTab.ts`
+- Create: `src/db/createPouch.ts`
+- Test: `tests/settings.test.ts`
+
+**Interfaces:**
+- Produces:
+  - `interface ObsyncianSettings { serverUrl: string; username: string; password: string; dbName: string }`
+  - `const DEFAULT_SETTINGS: ObsyncianSettings`
+  - `function remoteUrlFor(settings: ObsyncianSettings): string` — joins `serverUrl` + `dbName` into a full CouchDB db URL (handles trailing slash).
+  - `createPouch.ts`: `createLocalPouch(name: string): PouchDB.Database` (idb) and `createRemotePouch(settings: ObsyncianSettings): PouchDB.Database` (http + auth), plus a shared configured `PouchDB` export.
+  - `class ObsyncianSettingTab extends PluginSettingTab` (manual-tested).
+
+- [ ] **Step 1: Write the failing test**
+
+```ts
+// tests/settings.test.ts
+import { describe, it, expect } from "vitest";
+import { DEFAULT_SETTINGS, remoteUrlFor } from "../src/settings";
+
+describe("settings", () => {
+  it("has empty defaults except db name", () => {
+    expect(DEFAULT_SETTINGS.serverUrl).toBe("");
+    expect(DEFAULT_SETTINGS.dbName).toBe("obsyncian");
+  });
+
+  it("remoteUrlFor joins server and db, trimming trailing slash", () => {
+    expect(
+      remoteUrlFor({ serverUrl: "http://localhost:5984/", username: "", password: "", dbName: "obsyncian" })
+    ).toBe("http://localhost:5984/obsyncian");
+    expect(
+      remoteUrlFor({ serverUrl: "http://localhost:5984", username: "", password: "", dbName: "vault" })
+    ).toBe("http://localhost:5984/vault");
+  });
+});
+```
+
+- [ ] **Step 2: Run test to verify it fails**
+
+Run: `npx vitest run tests/settings.test.ts`
+Expected: FAIL — cannot find module `../src/settings`.
+
+- [ ] **Step 3: Write `src/settings.ts`**
+
+```ts
+// src/settings.ts
+export interface ObsyncianSettings {
+  serverUrl: string;
+  username: string;
+  password: string;
+  dbName: string;
+}
+
+export const DEFAULT_SETTINGS: ObsyncianSettings = {
+  serverUrl: "",
+  username: "",
+  password: "",
+  dbName: "obsyncian",
+};
+
+export function remoteUrlFor(settings: ObsyncianSettings): string {
+  const base = settings.serverUrl.replace(/\/+$/, "");
+  return `${base}/${settings.dbName}`;
+}
+```
+
+- [ ] **Step 4: Run test to verify it passes**
+
+Run: `npx vitest run tests/settings.test.ts`
+Expected: PASS (2 tests).
+
+- [ ] **Step 5: Write `src/db/createPouch.ts`**
+
+```ts
+// src/db/createPouch.ts
+import PouchDB from "pouchdb-core";
+import idb from "pouchdb-adapter-idb";
+import http from "pouchdb-adapter-http";
+import replication from "pouchdb-replication";
+import { ObsyncianSettings, remoteUrlFor } from "../settings";
+
+PouchDB.plugin(idb).plugin(http).plugin(replication);
+
+export function createLocalPouch(name: string): PouchDB.Database {
+  return new PouchDB(name, { adapter: "idb" });
+}
+
+export function createRemotePouch(settings: ObsyncianSettings): PouchDB.Database {
+  const url = remoteUrlFor(settings);
+  const options: PouchDB.Configuration.RemoteDatabaseConfiguration =
+    settings.username
+      ? { auth: { username: settings.username, password: settings.password } }
+      : {};
+  return new PouchDB(url, options);
+}
+
+export { PouchDB };
+```
+
+- [ ] **Step 6: Write `src/SettingsTab.ts`**
+
+```ts
+// src/SettingsTab.ts
+import { App, Notice, PluginSettingTab, Setting } from "obsidian";
+import type ObsyncianPlugin from "./main";
+import { createRemotePouch } from "./db/createPouch";
+import { Replicator } from "./db/Replicator";
+
+export class ObsyncianSettingTab extends PluginSettingTab {
+  constructor(app: App, private plugin: ObsyncianPlugin) {
+    super(app, plugin);
+  }
+
+  display(): void {
+    const { containerEl } = this;
+    containerEl.empty();
+    containerEl.createEl("h2", { text: "Obsyncian" });
+
+    new Setting(containerEl)
+      .setName("Server URL")
+      .setDesc("CouchDB base URL, e.g. http://localhost:5984")
+      .addText((t) =>
+        t
+          .setValue(this.plugin.settings.serverUrl)
+          .onChange(async (v) => {
+            this.plugin.settings.serverUrl = v.trim();
+            await this.plugin.saveSettings();
+          })
+      );
+
+    new Setting(containerEl).setName("Database name").addText((t) =>
+      t.setValue(this.plugin.settings.dbName).onChange(async (v) => {
+        this.plugin.settings.dbName = v.trim();
+        await this.plugin.saveSettings();
+      })
+    );
+
+    new Setting(containerEl).setName("Username").addText((t) =>
+      t.setValue(this.plugin.settings.username).onChange(async (v) => {
+        this.plugin.settings.username = v.trim();
+        await this.plugin.saveSettings();
+      })
+    );
+
+    new Setting(containerEl).setName("Password").addText((t) => {
+      t.inputEl.type = "password";
+      t.setValue(this.plugin.settings.password).onChange(async (v) => {
+        this.plugin.settings.password = v;
+        await this.plugin.saveSettings();
+      });
+    });
+
+    new Setting(containerEl)
+      .setName("Test connection")
+      .setDesc("Verify the CouchDB endpoint is reachable.")
+      .addButton((b) =>
+        b.setButtonText("Test").onClick(async () => {
+          const remote = createRemotePouch(this.plugin.settings);
+          const rep = new Replicator(remote, remote);
+          const result = await rep.testConnection();
+          new Notice(result.ok ? "Connection OK" : `Failed: ${result.error}`);
+        })
+      );
+
+    new Setting(containerEl)
+      .setName("Restart sync")
+      .setDesc("Apply settings changes by restarting replication.")
+      .addButton((b) =>
+        b.setButtonText("Restart").onClick(() => this.plugin.restartSync())
+      );
+  }
+}
+```
+
+- [ ] **Step 7: Verify compile + tests**
+
+Run: `npx tsc -noEmit -skipLibCheck && npm test`
+Expected: no type errors; all tests pass.
+
+- [ ] **Step 8: Commit**
+
+```bash
+git add src/settings.ts src/SettingsTab.ts src/db/createPouch.ts tests/settings.test.ts
+git commit -m "feat: add settings model, settings tab, and pouch factory"
+```
+
+---
+
+### Task 11: StatusBar UI
+
+**Files:**
+- Create: `src/ui/StatusBar.ts`
+- Test: `tests/ui/StatusBar.test.ts`
+
+**Interfaces:**
+- Consumes: `SyncStatus` (Task 5).
+- Produces:
+  - `function statusText(status: SyncStatus): string` — maps a status to a short label with an icon prefix (pure, unit-tested).
+  - `class StatusBar { constructor(el: { setText(t: string): void }); update(status: SyncStatus): void }` — sets the element text via `statusText`.
+
+- [ ] **Step 1: Write the failing test**
+
+```ts
+// tests/ui/StatusBar.test.ts
+import { describe, it, expect } from "vitest";
+import { statusText, StatusBar } from "../../src/ui/StatusBar";
+
+describe("statusText", () => {
+  it("maps statuses to labels", () => {
+    expect(statusText("active")).toContain("Syncing");
+    expect(statusText("paused")).toContain("Synced");
+    expect(statusText("error")).toContain("Error");
+    expect(statusText("idle")).toContain("Idle");
+    expect(statusText("connecting")).toContain("Connecting");
+  });
+});
+
+describe("StatusBar", () => {
+  it("update writes text to the element", () => {
+    let text = "";
+    const bar = new StatusBar({ setText: (t) => (text = t) });
+    bar.update("active");
+    expect(text).toContain("Syncing");
+  });
+});
+```
+
+- [ ] **Step 2: Run test to verify it fails**
+
+Run: `npx vitest run tests/ui/StatusBar.test.ts`
+Expected: FAIL — cannot find module `../../src/ui/StatusBar`.
+
+- [ ] **Step 3: Write minimal implementation**
+
+```ts
+// src/ui/StatusBar.ts
+import { SyncStatus } from "../db/Replicator";
+
+export function statusText(status: SyncStatus): string {
+  switch (status) {
+    case "connecting":
+      return "⟳ Obsyncian: Connecting";
+    case "active":
+      return "⟳ Obsyncian: Syncing";
+    case "paused":
+      return "✓ Obsyncian: Synced";
+    case "error":
+      return "⚠ Obsyncian: Error";
+    case "idle":
+    default:
+      return "○ Obsyncian: Idle";
+  }
+}
+
+export class StatusBar {
+  constructor(private el: { setText(t: string): void }) {}
+
+  update(status: SyncStatus): void {
+    this.el.setText(statusText(status));
+  }
+}
+```
+
+- [ ] **Step 4: Run test to verify it passes**
+
+Run: `npx vitest run tests/ui/StatusBar.test.ts`
+Expected: PASS (2 tests).
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add src/ui/StatusBar.ts tests/ui/StatusBar.test.ts
+git commit -m "feat: add status bar UI"
+```
+
+---
+
+### Task 12: Wire everything in main.ts + manual two-vault test
+
+**Files:**
+- Modify: `src/main.ts` (replace placeholder from Task 1)
+
+**Interfaces:**
+- Consumes: every module built above.
+- Produces: `class ObsyncianPlugin extends Plugin` with `settings`, `saveSettings()`, `restartSync()`; wires vault events → `VaultWatcher`, DB changes → `VaultWriter`, replicator status → `StatusBar`, runs `Reconciler` on load.
+
+- [ ] **Step 1: Replace `src/main.ts` with full wiring**
+
+```ts
+// src/main.ts
+import { Plugin, TFile } from "obsidian";
+import { DEFAULT_SETTINGS, ObsyncianSettings } from "./settings";
+import { ObsyncianSettingTab } from "./SettingsTab";
+import { createLocalPouch, createRemotePouch } from "./db/createPouch";
+import { LocalDatabase } from "./db/LocalDatabase";
+import { Replicator } from "./db/Replicator";
+import { ObsidianVaultAdapter } from "./vault/ObsidianVaultAdapter";
+import { ChangeSuppressor } from "./vault/ChangeSuppressor";
+import { VaultWatcher } from "./vault/VaultWatcher";
+import { VaultWriter } from "./vault/VaultWriter";
+import { Reconciler } from "./sync/Reconciler";
+import { StatusBar } from "./ui/StatusBar";
+
+export default class ObsyncianPlugin extends Plugin {
+  settings!: ObsyncianSettings;
+
+  private localDb!: LocalDatabase;
+  private replicator: Replicator | null = null;
+  private statusBar!: StatusBar;
+  private watcher!: VaultWatcher;
+  private writer!: VaultWriter;
+  private unsubscribers: Array<() => void> = [];
+
+  async onload(): Promise<void> {
+    await this.loadSettings();
+    this.addSettingTab(new ObsyncianSettingTab(this.app, this));
+
+    this.statusBar = new StatusBar(this.addStatusBarItem());
+    this.statusBar.update("idle");
+
+    const localPouch = createLocalPouch(`obsyncian-${this.app.appId ?? "vault"}`);
+    this.localDb = new LocalDatabase(localPouch);
+
+    const adapter = new ObsidianVaultAdapter(this.app.vault);
+    const suppressor = new ChangeSuppressor();
+    this.watcher = new VaultWatcher(this.localDb, adapter, suppressor);
+    this.writer = new VaultWriter(adapter, suppressor);
+
+    // Vault -> DB
+    this.registerEvent(
+      this.app.vault.on("create", (f) => {
+        if (f instanceof TFile) void this.watcher.onCreateOrModify(f.path);
+      })
+    );
+    this.registerEvent(
+      this.app.vault.on("modify", (f) => {
+        if (f instanceof TFile) void this.watcher.onCreateOrModify(f.path);
+      })
+    );
+    this.registerEvent(
+      this.app.vault.on("delete", (f) => void this.watcher.onDelete(f.path))
+    );
+    this.registerEvent(
+      this.app.vault.on("rename", (f, oldPath) => {
+        if (f instanceof TFile) void this.watcher.onRename(oldPath, f.path);
+      })
+    );
+
+    // DB -> Vault
+    this.unsubscribers.push(
+      this.localDb.onChange((doc) => void this.writer.apply(doc))
+    );
+
+    this.addCommand({
+      id: "obsyncian-restart-sync",
+      name: "Restart sync",
+      callback: () => this.restartSync(),
+    });
+
+    // Reconcile once the workspace is ready, then start replication.
+    this.app.workspace.onLayoutReady(async () => {
+      const reconciler = new Reconciler(this.localDb, adapter, this.watcher, this.writer);
+      await reconciler.run();
+      this.startSync(localPouch);
+    });
+  }
+
+  onunload(): void {
+    this.stopSync();
+    for (const u of this.unsubscribers) u();
+    this.unsubscribers = [];
+  }
+
+  private startSync(localPouch: PouchDB.Database): void {
+    if (!this.settings.serverUrl) {
+      this.statusBar.update("idle");
+      return;
+    }
+    const remote = createRemotePouch(this.settings);
+    this.replicator = new Replicator(localPouch, remote);
+    this.unsubscribers.push(
+      this.replicator.onStatus((s) => this.statusBar.update(s))
+    );
+    this.replicator.start();
+  }
+
+  private stopSync(): void {
+    this.replicator?.stop();
+    this.replicator = null;
+  }
+
+  restartSync(): void {
+    this.stopSync();
+    const localPouch = createLocalPouch(`obsyncian-${this.app.appId ?? "vault"}`);
+    this.startSync(localPouch);
+  }
+
+  async loadSettings(): Promise<void> {
+    this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData());
+  }
+
+  async saveSettings(): Promise<void> {
+    await this.saveData(this.settings);
+  }
+}
+```
+
+- [ ] **Step 2: Type-check and build**
+
+Run: `npx tsc -noEmit -skipLibCheck && npm run build`
+Expected: no type errors; `main.js` produced.
+
+Note: if `this.app.appId` triggers a type error, replace it with `(this.app as unknown as { appId?: string }).appId` — `appId` exists at runtime but may be absent from the typings.
+
+- [ ] **Step 3: Run the full test suite**
+
+Run: `npm test`
+Expected: all tests pass.
+
+- [ ] **Step 4: Manual test — set up two test vaults + CouchDB**
+
+```bash
+docker compose up -d
+# create the database (one-time)
+curl -X PUT http://admin:password@localhost:5984/obsyncian
+```
+
+In two separate Obsidian test vaults (Vault A and Vault B), install the plugin:
+```bash
+# from repo root, for each vault:
+mkdir -p "/path/to/VaultA/.obsidian/plugins/obsyncian"
+cp main.js manifest.json "/path/to/VaultA/.obsidian/plugins/obsyncian/"
+# repeat for VaultB
+```
+Enable "Obsyncian" in each vault's Community Plugins settings. In each vault's Obsyncian settings set:
+- Server URL: `http://localhost:5984`
+- Database name: `obsyncian`
+- Username: `admin`, Password: `password`
+
+Click **Test** → expect "Connection OK". Then click **Restart**.
+
+- [ ] **Step 5: Manual test — verify sync behaviors**
+
+Perform and confirm each:
+1. Create `hello.md` in Vault A → it appears in Vault B within a few seconds. Status bar shows "Syncing"/"Synced".
+2. Edit `hello.md` in Vault B → change appears in Vault A. Confirm no rapid write loop (content stabilizes, not repeatedly rewritten).
+3. Rename `hello.md` → `renamed.md` in Vault A → reflected in Vault B.
+4. Delete `renamed.md` in Vault B → removed in Vault A.
+5. Stop docker (`docker compose stop`), edit a note offline in Vault A, restart docker (`docker compose start`) → edit propagates after reconnect (status returns to "Synced").
+6. Create a non-`.md` file (e.g. an image) in Vault A → confirm it does NOT sync (expected; binaries are a later milestone).
+
+Expected: all six behave as described.
+
+- [ ] **Step 6: Commit**
+
+```bash
+git add src/main.ts
+git commit -m "feat: wire obsyncian plugin end-to-end (notes-only v0.1)"
+```
+
+---
+
+## Notes & known limitations (v0.1)
+
+- **Notes only.** Non-`.md` files are ignored by design; binaries/attachments arrive in a later milestone (chunking).
+- **Conflict handling is last-write-wins** via PouchDB's deterministic winner; no manual merge UI yet. Simultaneous edits to the same note on two devices may drop one side's changes — acceptable for local testing, addressed in the conflict-resolution milestone.
+- **Loop suppression is best-effort** (suppressor + content-equality guard). A legitimate edit made during the brief suppression window for the same path could be missed; rare in practice and revisited during hardening.
+- **No encryption yet.** Notes are stored in CouchDB as plaintext. Use only trusted/local servers until the encryption milestone lands.
+- **Whole-file docs.** Each note's full content lives in one document; very large notes are fine for CouchDB but chunking/dedup comes later.
