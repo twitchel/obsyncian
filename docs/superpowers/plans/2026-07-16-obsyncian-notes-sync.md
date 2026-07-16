@@ -1,6 +1,15 @@
 # Obsyncian Notes-Only Sync (v0.1) Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+>
+> **Test-Driven Development is mandatory for every stage.** Each task follows the
+> red→green→commit cycle: write the failing test first, run it and confirm it fails
+> for the expected reason, write the minimal code to make it pass, run it and
+> confirm it passes, then commit. Do not write implementation code before its test
+> exists, and do not weaken a test to make code pass. The one exception is the thin
+> Obsidian-only glue explicitly marked "manual-tested" (e.g. `ObsidianVaultAdapter`,
+> `SettingsTab`, `main.ts` wiring), which is verified by the manual E2E in Task 13
+> because it cannot run in the Node test environment.
 
 **Goal:** Ship an Obsidian plugin that live-syncs markdown notes between devices via CouchDB replication, testable on local environments with two vaults against a local docker CouchDB.
 
@@ -18,6 +27,10 @@
 - Core sync modules MUST NOT import from `obsidian` so they remain unit-testable in Node. Obsidian access goes through the `VaultAdapter` interface. The only `obsidian` import in a data-path module is the `requestUrl` fetch used by `createRemotePouch` (production wiring, manually/integration verified, not unit-tested).
 - PouchDB instances are injected into `LocalDatabase` and `Replicator` (dependency injection) so unit tests use the memory adapter, integration tests use a direct http adapter, and production uses idb (local) + a gateway http handle (remote).
 - Test runner: vitest, node environment. Every core module ships with tests.
+- **TDD every stage:** follow red→green→commit for each task — failing test first,
+  confirm it fails, minimal implementation, confirm it passes, commit. The only
+  exception is glue marked "manual-tested" (Obsidian-coupled code verified in the
+  Task 13 manual E2E).
 - Node 18+ assumed (for global `fetch` / `crypto`).
 - **Security — replicated docs are untrusted:** every document pulled from the
   remote (including its `path`/`_id`) is attacker-influenceable. The DB→vault write
