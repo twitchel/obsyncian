@@ -12,9 +12,11 @@
 
 - Plugin id: `obsyncian`; display name: `Obsyncian`; version `0.1.0`; `minAppVersion` `1.4.0`.
 - **v0.1 is notes-only:** only `.md` files sync. No binaries, no chunking, no encryption, no manual conflict UI. Conflicts resolve last-write-wins by mtime (PouchDB default deterministic winner is acceptable for v0.1).
-- CouchDB is an **external endpoint** configured in settings (URL, username, password, db name). Production CouchDB is owned by the sibling `obsyncian-server` repo and is out of scope. `docker-compose.yml` here is dev/test only.
-- Core sync modules MUST NOT import from `obsidian` so they remain unit-testable in Node. Obsidian access goes through the `VaultAdapter` interface.
-- PouchDB instances are injected into `LocalDatabase` and `Replicator` (dependency injection) so tests use the memory adapter and production uses idb/http.
+- In production the plugin talks **only to the `obsyncian-server` gateway**, never to CouchDB directly. Settings are server-oriented: **Server URL** (obsyncian-server base), **Vault ID** (opaque id), **Sync username/password** (issued credential). The remote replication URL is `<serverUrl>/db/<vaultId>`. The UI offers no raw-CouchDB option.
+- The remote PouchDB routes HTTP through Obsidian's `requestUrl()` (PouchDB `fetch` option) to bypass CORS, and is opened with `skip_setup: true` (the sync credential cannot create databases).
+- **CouchDB boundary:** no code under `src/` opens a direct CouchDB connection. Direct CouchDB access exists only in the integration test suite under `tests/integration/`, via a `createHttpPouch` helper, injected into the real `Replicator`/`LocalDatabase`. Production owns the sync backend via `obsyncian-server`; `docker-compose.yml` here exists only for that integration suite.
+- Core sync modules MUST NOT import from `obsidian` so they remain unit-testable in Node. Obsidian access goes through the `VaultAdapter` interface. The only `obsidian` import in a data-path module is the `requestUrl` fetch used by `createRemotePouch` (production wiring, manually/integration verified, not unit-tested).
+- PouchDB instances are injected into `LocalDatabase` and `Replicator` (dependency injection) so unit tests use the memory adapter, integration tests use a direct http adapter, and production uses idb (local) + a gateway http handle (remote).
 - Test runner: vitest, node environment. Every core module ships with tests.
 - Node 18+ assumed (for global `fetch` / `crypto`).
 
@@ -49,7 +51,8 @@
     "dev": "node esbuild.config.mjs",
     "build": "tsc -noEmit -skipLibCheck && node esbuild.config.mjs production",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "test:integration": "vitest run --config vitest.integration.config.ts"
   },
   "keywords": ["obsidian", "sync", "couchdb", "pouchdb"],
   "author": "Daniel Jones",
@@ -158,14 +161,20 @@ export default defineConfig({
   test: {
     environment: "node",
     include: ["tests/**/*.test.ts"],
+    // Integration tests require a running CouchDB and are opt-in via their own
+    // config (npm run test:integration). Keep the default run network-free.
+    exclude: ["tests/integration/**", "node_modules/**"],
   },
 });
 ```
 
-- [ ] **Step 7: Create `docker-compose.yml` (dev/test CouchDB)**
+- [ ] **Step 7: Create `docker-compose.yml` (CouchDB for the integration test suite)**
 
 ```yaml
-# LOCAL DEV/TEST ONLY. Production CouchDB is owned by the obsyncian-server repo.
+# INTEGRATION TEST SUITE ONLY. Production is owned by the obsyncian-server repo,
+# and the plugin talks only to that server's gateway (never CouchDB directly).
+# This raw CouchDB exists so the opt-in integration tests can exercise the sync
+# engine against a real CouchDB. It is not a manual-testing target.
 services:
   couchdb:
     image: couchdb:3.3
@@ -1387,16 +1396,18 @@ git commit -m "feat: add startup Reconciler"
 
 **Files:**
 - Create: `src/settings.ts`
-- Create: `src/SettingsTab.ts`
+- Create: `src/db/obsidianFetch.ts`
 - Create: `src/db/createPouch.ts`
+- Create: `src/SettingsTab.ts`
 - Test: `tests/settings.test.ts`
 
 **Interfaces:**
 - Produces:
-  - `interface ObsyncianSettings { serverUrl: string; username: string; password: string; dbName: string }`
+  - `interface ObsyncianSettings { serverUrl: string; vaultId: string; syncUsername: string; syncPassword: string }` — server-oriented (obsyncian-server base URL, opaque vault id, issued sync credential). No CouchDB db name.
   - `const DEFAULT_SETTINGS: ObsyncianSettings`
-  - `function remoteUrlFor(settings: ObsyncianSettings): string` — joins `serverUrl` + `dbName` into a full CouchDB db URL (handles trailing slash).
-  - `createPouch.ts`: `createLocalPouch(name: string): PouchDB.Database` (idb) and `createRemotePouch(settings: ObsyncianSettings): PouchDB.Database` (http + auth), plus a shared configured `PouchDB` export.
+  - `function remoteUrlFor(settings: ObsyncianSettings): string` — builds the **gateway** URL `<serverUrl>/db/<vaultId>` (trims trailing slash on `serverUrl`).
+  - `obsidianFetch(input, init): Promise<Response>` — a `fetch`-compatible function backed by Obsidian's `requestUrl` (bypasses CORS; returns non-2xx as responses).
+  - `createPouch.ts`: `createLocalPouch(name: string): PouchDB.Database` (idb) and `createRemotePouch(settings: ObsyncianSettings): PouchDB.Database` (gateway URL + `obsidianFetch` + `skip_setup: true` + Basic auth), plus a shared configured `PouchDB` export.
   - `class ObsyncianSettingTab extends PluginSettingTab` (manual-tested).
 
 - [ ] **Step 1: Write the failing test**
@@ -1407,18 +1418,18 @@ import { describe, it, expect } from "vitest";
 import { DEFAULT_SETTINGS, remoteUrlFor } from "../src/settings";
 
 describe("settings", () => {
-  it("has empty defaults except db name", () => {
+  it("has empty defaults", () => {
     expect(DEFAULT_SETTINGS.serverUrl).toBe("");
-    expect(DEFAULT_SETTINGS.dbName).toBe("obsyncian");
+    expect(DEFAULT_SETTINGS.vaultId).toBe("");
   });
 
-  it("remoteUrlFor joins server and db, trimming trailing slash", () => {
+  it("remoteUrlFor builds the gateway URL, trimming trailing slash", () => {
     expect(
-      remoteUrlFor({ serverUrl: "http://localhost:5984/", username: "", password: "", dbName: "obsyncian" })
-    ).toBe("http://localhost:5984/obsyncian");
+      remoteUrlFor({ serverUrl: "https://sync.example.com/", vaultId: "v-123", syncUsername: "", syncPassword: "" })
+    ).toBe("https://sync.example.com/db/v-123");
     expect(
-      remoteUrlFor({ serverUrl: "http://localhost:5984", username: "", password: "", dbName: "vault" })
-    ).toBe("http://localhost:5984/vault");
+      remoteUrlFor({ serverUrl: "https://sync.example.com", vaultId: "abc", syncUsername: "", syncPassword: "" })
+    ).toBe("https://sync.example.com/db/abc");
   });
 });
 ```
@@ -1433,22 +1444,23 @@ Expected: FAIL — cannot find module `../src/settings`.
 ```ts
 // src/settings.ts
 export interface ObsyncianSettings {
-  serverUrl: string;
-  username: string;
-  password: string;
-  dbName: string;
+  serverUrl: string; // obsyncian-server base URL, e.g. https://sync.example.com
+  vaultId: string; // opaque vault id issued by the server
+  syncUsername: string; // issued sync credential (username)
+  syncPassword: string; // issued sync credential (password)
 }
 
 export const DEFAULT_SETTINGS: ObsyncianSettings = {
   serverUrl: "",
-  username: "",
-  password: "",
-  dbName: "obsyncian",
+  vaultId: "",
+  syncUsername: "",
+  syncPassword: "",
 };
 
+// The remote replication endpoint is the obsyncian-server gateway, never CouchDB.
 export function remoteUrlFor(settings: ObsyncianSettings): string {
   const base = settings.serverUrl.replace(/\/+$/, "");
-  return `${base}/${settings.dbName}`;
+  return `${base}/db/${settings.vaultId}`;
 }
 ```
 
@@ -1457,7 +1469,50 @@ export function remoteUrlFor(settings: ObsyncianSettings): string {
 Run: `npx vitest run tests/settings.test.ts`
 Expected: PASS (2 tests).
 
-- [ ] **Step 5: Write `src/db/createPouch.ts`**
+- [ ] **Step 5: Write `src/db/obsidianFetch.ts`**
+
+This is a `fetch`-compatible wrapper over Obsidian's `requestUrl`. Native
+requests bypass CORS, so replication works against the gateway (and any CouchDB)
+with no server-side CORS config. `throw: false` makes `requestUrl` return non-2xx
+responses instead of throwing, which PouchDB needs (it reads status codes, e.g.
+404 for missing docs, 401 for auth). `Response`/`Headers` are available in the
+Electron renderer.
+
+```ts
+// src/db/obsidianFetch.ts
+import { requestUrl, RequestUrlParam } from "obsidian";
+
+export async function obsidianFetch(
+  input: string | Request,
+  init?: RequestInit
+): Promise<Response> {
+  const url = typeof input === "string" ? input : input.url;
+  const method = (init?.method ?? "GET").toUpperCase();
+
+  const headers: Record<string, string> = {};
+  if (init?.headers) {
+    new Headers(init.headers as HeadersInit).forEach((value, key) => {
+      headers[key] = value;
+    });
+  }
+
+  const param: RequestUrlParam = {
+    url,
+    method,
+    headers,
+    body: (init?.body as string | ArrayBuffer | undefined) ?? undefined,
+    throw: false,
+  };
+
+  const res = await requestUrl(param);
+  return new Response(res.arrayBuffer, {
+    status: res.status,
+    headers: res.headers,
+  });
+}
+```
+
+- [ ] **Step 6: Write `src/db/createPouch.ts`**
 
 ```ts
 // src/db/createPouch.ts
@@ -1466,6 +1521,7 @@ import idb from "pouchdb-adapter-idb";
 import http from "pouchdb-adapter-http";
 import replication from "pouchdb-replication";
 import { ObsyncianSettings, remoteUrlFor } from "../settings";
+import { obsidianFetch } from "./obsidianFetch";
 
 PouchDB.plugin(idb).plugin(http).plugin(replication);
 
@@ -1473,19 +1529,26 @@ export function createLocalPouch(name: string): PouchDB.Database {
   return new PouchDB(name, { adapter: "idb" });
 }
 
+// Remote handle for the obsyncian-server gateway. Routes HTTP through Obsidian's
+// requestUrl (bypasses CORS) and never probe-creates the DB (the sync credential
+// cannot create databases — vaults are admin-provisioned server-side).
 export function createRemotePouch(settings: ObsyncianSettings): PouchDB.Database {
   const url = remoteUrlFor(settings);
-  const options: PouchDB.Configuration.RemoteDatabaseConfiguration =
-    settings.username
-      ? { auth: { username: settings.username, password: settings.password } }
-      : {};
-  return new PouchDB(url, options);
+  const options = {
+    skip_setup: true,
+    fetch: obsidianFetch,
+    ...(settings.syncUsername
+      ? { auth: { username: settings.syncUsername, password: settings.syncPassword } }
+      : {}),
+  };
+  // Cast: `fetch` is a valid PouchDB option but may be absent from the typings.
+  return new PouchDB(url, options as PouchDB.Configuration.RemoteDatabaseConfiguration);
 }
 
 export { PouchDB };
 ```
 
-- [ ] **Step 6: Write `src/SettingsTab.ts`**
+- [ ] **Step 7: Write `src/SettingsTab.ts`**
 
 ```ts
 // src/SettingsTab.ts
@@ -1506,7 +1569,7 @@ export class ObsyncianSettingTab extends PluginSettingTab {
 
     new Setting(containerEl)
       .setName("Server URL")
-      .setDesc("CouchDB base URL, e.g. http://localhost:5984")
+      .setDesc("Your Obsyncian server, e.g. https://sync.example.com")
       .addText((t) =>
         t
           .setValue(this.plugin.settings.serverUrl)
@@ -1516,31 +1579,40 @@ export class ObsyncianSettingTab extends PluginSettingTab {
           })
       );
 
-    new Setting(containerEl).setName("Database name").addText((t) =>
-      t.setValue(this.plugin.settings.dbName).onChange(async (v) => {
-        this.plugin.settings.dbName = v.trim();
-        await this.plugin.saveSettings();
-      })
-    );
+    new Setting(containerEl)
+      .setName("Vault ID")
+      .setDesc("The vault id issued by your Obsyncian server.")
+      .addText((t) =>
+        t.setValue(this.plugin.settings.vaultId).onChange(async (v) => {
+          this.plugin.settings.vaultId = v.trim();
+          await this.plugin.saveSettings();
+        })
+      );
 
-    new Setting(containerEl).setName("Username").addText((t) =>
-      t.setValue(this.plugin.settings.username).onChange(async (v) => {
-        this.plugin.settings.username = v.trim();
-        await this.plugin.saveSettings();
-      })
-    );
+    new Setting(containerEl)
+      .setName("Sync username")
+      .setDesc("Username of the sync credential issued for this vault.")
+      .addText((t) =>
+        t.setValue(this.plugin.settings.syncUsername).onChange(async (v) => {
+          this.plugin.settings.syncUsername = v.trim();
+          await this.plugin.saveSettings();
+        })
+      );
 
-    new Setting(containerEl).setName("Password").addText((t) => {
-      t.inputEl.type = "password";
-      t.setValue(this.plugin.settings.password).onChange(async (v) => {
-        this.plugin.settings.password = v;
-        await this.plugin.saveSettings();
+    new Setting(containerEl)
+      .setName("Sync password")
+      .setDesc("Password of the sync credential issued for this vault.")
+      .addText((t) => {
+        t.inputEl.type = "password";
+        t.setValue(this.plugin.settings.syncPassword).onChange(async (v) => {
+          this.plugin.settings.syncPassword = v;
+          await this.plugin.saveSettings();
+        });
       });
-    });
 
     new Setting(containerEl)
       .setName("Test connection")
-      .setDesc("Verify the CouchDB endpoint is reachable.")
+      .setDesc("Verify the server and vault credential are reachable.")
       .addButton((b) =>
         b.setButtonText("Test").onClick(async () => {
           const remote = createRemotePouch(this.plugin.settings);
@@ -1560,16 +1632,16 @@ export class ObsyncianSettingTab extends PluginSettingTab {
 }
 ```
 
-- [ ] **Step 7: Verify compile + tests**
+- [ ] **Step 8: Verify compile + tests**
 
 Run: `npx tsc -noEmit -skipLibCheck && npm test`
 Expected: no type errors; all tests pass.
 
-- [ ] **Step 8: Commit**
+- [ ] **Step 9: Commit**
 
 ```bash
-git add src/settings.ts src/SettingsTab.ts src/db/createPouch.ts tests/settings.test.ts
-git commit -m "feat: add settings model, settings tab, and pouch factory"
+git add src/settings.ts src/db/obsidianFetch.ts src/db/createPouch.ts src/SettingsTab.ts tests/settings.test.ts
+git commit -m "feat: add server-oriented settings, requestUrl fetch, and pouch factory"
 ```
 
 ---
@@ -1663,7 +1735,166 @@ git commit -m "feat: add status bar UI"
 
 ---
 
-### Task 12: Wire everything in main.ts + manual two-vault test
+### Task 12: Integration test suite (CouchDB-only)
+
+This is the **only** code that opens a direct CouchDB connection. It injects a
+direct-http PouchDB into the real `Replicator`/`LocalDatabase` and proves the sync
+engine replicates correctly against real CouchDB — without a gateway (the gateway
+is validated in `obsyncian-server`'s own tests). It is opt-in: it runs only via
+`npm run test:integration` and needs `docker compose up`.
+
+**Files:**
+- Create: `vitest.integration.config.ts`
+- Create: `tests/helpers/httpPouch.ts`
+- Create: `tests/integration/replication.test.ts`
+
+**Interfaces:**
+- Consumes: `LocalDatabase` (Task 4), `Replicator` (Task 5), `makeNoteDoc` (Task 2), `createMemoryPouch` (Task 4 helper).
+- Produces: `createHttpPouch(dbName: string): PouchDB.Database` and `couchUrl(): string` test helpers (direct-to-CouchDB; `tests/` only).
+
+- [ ] **Step 1: Write `vitest.integration.config.ts`**
+
+```ts
+// vitest.integration.config.ts
+import { defineConfig } from "vitest/config";
+
+export default defineConfig({
+  test: {
+    environment: "node",
+    include: ["tests/integration/**/*.test.ts"],
+    testTimeout: 30000,
+    hookTimeout: 30000,
+  },
+});
+```
+
+- [ ] **Step 2: Write `tests/helpers/httpPouch.ts`**
+
+```ts
+// tests/helpers/httpPouch.ts
+import PouchDB from "pouchdb-core";
+import http from "pouchdb-adapter-http";
+import replication from "pouchdb-replication";
+
+PouchDB.plugin(http).plugin(replication);
+
+const COUCH_URL = process.env.COUCH_URL ?? "http://admin:password@localhost:5984";
+
+export function couchUrl(): string {
+  return COUCH_URL.replace(/\/+$/, "");
+}
+
+// Direct-to-CouchDB handle. THIS is the only place the plugin's tests open a raw
+// CouchDB connection — production code never does. Node has no CORS, so the plain
+// http adapter is used here (not the requestUrl fetch).
+export function createHttpPouch(dbName: string): PouchDB.Database {
+  return new PouchDB(`${couchUrl()}/${dbName}`, { skip_setup: false });
+}
+
+export { PouchDB };
+```
+
+- [ ] **Step 3: Write `tests/integration/replication.test.ts`**
+
+```ts
+// tests/integration/replication.test.ts
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { LocalDatabase } from "../../src/db/LocalDatabase";
+import { Replicator } from "../../src/db/Replicator";
+import { makeNoteDoc } from "../../src/model/FileDoc";
+import { createMemoryPouch } from "../helpers/pouch";
+import { createHttpPouch } from "../helpers/httpPouch";
+
+async function waitFor(fn: () => Promise<boolean>, timeoutMs = 15000): Promise<void> {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    if (await fn()) return;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error("timeout waiting for condition");
+}
+
+describe("integration: replication through CouchDB", () => {
+  const dbName = `obsyncian_it_${Date.now()}`;
+  let remote: ReturnType<typeof createHttpPouch>;
+
+  beforeAll(async () => {
+    remote = createHttpPouch(dbName);
+    // Triggers DB creation (skip_setup:false) and fails fast if CouchDB is down.
+    await remote.info();
+  });
+
+  afterAll(async () => {
+    await remote.destroy();
+  });
+
+  it("propagates a note from device A to device B via CouchDB", async () => {
+    const aPouch = createMemoryPouch();
+    const bPouch = createMemoryPouch();
+    const aDb = new LocalDatabase(aPouch);
+    const bDb = new LocalDatabase(bPouch);
+    const aRep = new Replicator(aPouch, createHttpPouch(dbName));
+    const bRep = new Replicator(bPouch, createHttpPouch(dbName));
+    aRep.start();
+    bRep.start();
+
+    await aDb.putFile(makeNoteDoc("hello.md", "from A", { mtime: 1, ctime: 1 }));
+    await waitFor(async () => (await bDb.getFile("hello.md"))?.content === "from A");
+
+    aRep.stop();
+    bRep.stop();
+    expect((await bDb.getFile("hello.md"))?.content).toBe("from A");
+  });
+
+  it("propagates an edit and a delete", async () => {
+    const aPouch = createMemoryPouch();
+    const bPouch = createMemoryPouch();
+    const aDb = new LocalDatabase(aPouch);
+    const bDb = new LocalDatabase(bPouch);
+    const aRep = new Replicator(aPouch, createHttpPouch(dbName));
+    const bRep = new Replicator(bPouch, createHttpPouch(dbName));
+    aRep.start();
+    bRep.start();
+
+    await aDb.putFile(makeNoteDoc("edit.md", "v1", { mtime: 1, ctime: 1 }));
+    await waitFor(async () => (await bDb.getFile("edit.md"))?.content === "v1");
+
+    await aDb.putFile(makeNoteDoc("edit.md", "v2", { mtime: 2, ctime: 1 }));
+    await waitFor(async () => (await bDb.getFile("edit.md"))?.content === "v2");
+
+    await aDb.deleteFile("edit.md");
+    await waitFor(async () => (await bDb.getFile("edit.md"))?.deleted === true);
+
+    aRep.stop();
+    bRep.stop();
+    expect((await bDb.getFile("edit.md"))?.deleted).toBe(true);
+  });
+});
+```
+
+- [ ] **Step 4: Run the integration suite against docker CouchDB**
+
+Run:
+```bash
+docker compose up -d
+npm run test:integration
+```
+Expected: both integration tests PASS. (Default `npm test` still excludes these.)
+
+- [ ] **Step 5: Tear down**
+
+Run: `docker compose down`
+
+- [ ] **Step 6: Commit**
+
+```bash
+git add vitest.integration.config.ts tests/helpers/httpPouch.ts tests/integration/replication.test.ts
+git commit -m "test: add CouchDB integration suite for the sync engine"
+```
+
+---
+
+### Task 13: Wire everything in main.ts + manual E2E test
 
 **Files:**
 - Modify: `src/main.ts` (replace placeholder from Task 1)
@@ -1805,13 +2036,18 @@ Note: if `this.app.appId` triggers a type error, replace it with `(this.app as u
 Run: `npm test`
 Expected: all tests pass.
 
-- [ ] **Step 4: Manual test — set up two test vaults + CouchDB**
+- [ ] **Step 4: Manual E2E — set up obsyncian-server + two test vaults**
 
-```bash
-docker compose up -d
-# create the database (one-time)
-curl -X PUT http://admin:password@localhost:5984/obsyncian
-```
+> **Dependency:** this manual pass goes through the real `obsyncian-server`
+> gateway, so it requires the server's gateway phase (its phases 1–4) to be
+> available and running. Until then, the automated integration suite (Task 12) is
+> the verification of record for the sync engine. If the server is not yet ready,
+> mark this step blocked-on-server and proceed — the plugin is not blocked on it.
+
+Start `obsyncian-server` locally (per its repo's docker-compose/README), then
+provision a vault and a sync credential for a test account (via its admin
+API/CLI/UI). Note the server base URL, the issued **vault id**, and the
+**sync username/password**.
 
 In two separate Obsidian test vaults (Vault A and Vault B), install the plugin:
 ```bash
@@ -1820,24 +2056,26 @@ mkdir -p "/path/to/VaultA/.obsidian/plugins/obsyncian"
 cp main.js manifest.json "/path/to/VaultA/.obsidian/plugins/obsyncian/"
 # repeat for VaultB
 ```
-Enable "Obsyncian" in each vault's Community Plugins settings. In each vault's Obsyncian settings set:
-- Server URL: `http://localhost:5984`
-- Database name: `obsyncian`
-- Username: `admin`, Password: `password`
+Enable "Obsyncian" in each vault's Community Plugins settings. In **both** vaults'
+Obsyncian settings enter the **same** vault's connection details:
+- Server URL: the obsyncian-server base URL (e.g. `http://localhost:8080`)
+- Vault ID: the issued vault id
+- Sync username / Sync password: the issued credential
 
 Click **Test** → expect "Connection OK". Then click **Restart**.
 
-- [ ] **Step 5: Manual test — verify sync behaviors**
+- [ ] **Step 5: Manual E2E — verify sync behaviors**
 
 Perform and confirm each:
 1. Create `hello.md` in Vault A → it appears in Vault B within a few seconds. Status bar shows "Syncing"/"Synced".
 2. Edit `hello.md` in Vault B → change appears in Vault A. Confirm no rapid write loop (content stabilizes, not repeatedly rewritten).
 3. Rename `hello.md` → `renamed.md` in Vault A → reflected in Vault B.
 4. Delete `renamed.md` in Vault B → removed in Vault A.
-5. Stop docker (`docker compose stop`), edit a note offline in Vault A, restart docker (`docker compose start`) → edit propagates after reconnect (status returns to "Synced").
+5. Stop the server, edit a note offline in Vault A, restart the server → edit propagates after reconnect (status returns to "Synced").
 6. Create a non-`.md` file (e.g. an image) in Vault A → confirm it does NOT sync (expected; binaries are a later milestone).
+7. Cross-vault isolation (if a second vault id is available): point Vault B at a *different* vault id → confirm Vault A's notes do NOT appear in Vault B.
 
-Expected: all six behave as described.
+Expected: all behave as described.
 
 - [ ] **Step 6: Commit**
 

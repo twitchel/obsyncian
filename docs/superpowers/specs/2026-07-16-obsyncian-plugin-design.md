@@ -3,7 +3,9 @@
 **Date:** 2026-07-16
 **Status:** Approved (design), pending implementation plan
 **Repo:** `obsyncian` (Obsidian plugin)
-**Related repo:** `obsyncian-server` (sibling) — owns the production CouchDB deployment
+**Related repo:** `obsyncian-server` (sibling) — the production sync host: an
+authenticating gateway in front of CouchDB, plus account/vault management. This
+plugin replicates against that server, never against CouchDB directly.
 
 ## Summary
 
@@ -22,14 +24,72 @@ tracking, and conflict detection. We build the Obsidian-specific glue on top
 
 **In scope (this repo):**
 - The Obsidian plugin only.
-- Treats CouchDB as an **external endpoint** configured in settings
-  (URL, credentials, database name). The plugin is agnostic to where CouchDB runs.
-- A `docker-compose.yml` providing a **local dev/test** CouchDB. This is a
-  throwaway instance for running tests and manual two-vault testing — it is
-  **not** the production deployment story.
+- In production the plugin talks **only to the `obsyncian-server` gateway**, never
+  to CouchDB directly. See "Connection model" below.
+- A `docker-compose.yml` providing a **local CouchDB for the integration test
+  suite only** (see "CouchDB boundary"). It is not a manual-testing target and
+  not the production deployment story.
 
 **Out of scope (owned by `obsyncian-server`):**
-- Production CouchDB provisioning, authentication, TLS, backups, and operations.
+- The production sync host: CouchDB provisioning, authentication, TLS, the
+  authenticating gateway, account/vault management, backups, and operations.
+
+## Connection model
+
+The `obsyncian-server` Go app is the plugin's only backend. It exposes an
+authenticating reverse proxy at `<baseUrl>/db/<vaultId>` that speaks the CouchDB
+replication protocol transparently and forwards to a per-vault CouchDB database
+using a backend service account. From PouchDB's perspective this is an ordinary
+CouchDB endpoint, so no changes to the replication engine are needed — only how
+the remote URL and credentials are formed.
+
+Plugin settings are therefore **server-oriented, not CouchDB-oriented**:
+
+- **Server URL** — the `obsyncian-server` base URL, e.g. `https://sync.example.com`.
+- **Vault ID** — the opaque public vault id issued by the server (not a
+  human-chosen database name).
+- **Sync username / password** — the per-vault **sync credential** issued by the
+  server (not CouchDB admin credentials).
+
+The remote replication URL is constructed as `<serverUrl>/db/<vaultId>` and
+authenticated with HTTP Basic using the sync credential. The plugin UI offers no
+way to point at a raw CouchDB instance; the `/db/` gateway convention is built in.
+
+Because the gateway's sync credential cannot create databases (vaults are
+admin-provisioned server-side), the remote PouchDB is opened with
+`skip_setup: true` so PouchDB never attempts to probe-create the database.
+
+## CORS / requestUrl fetch
+
+PouchDB's HTTP adapter uses `fetch`, which inside Obsidian's Electron renderer is
+subject to CORS. Neither the gateway nor a bare CouchDB sends
+`app://obsidian.md` CORS headers, so default replication would fail. The plugin
+therefore routes PouchDB's HTTP through Obsidian's native `requestUrl()` via
+PouchDB's `fetch` option. Native requests bypass CORS and work against any
+endpoint with no server-side CORS configuration. (This mirrors how Self-hosted
+LiveSync operates.) PouchDB replication uses long-poll `_changes`, which
+`requestUrl` supports; continuous streaming feeds are not required.
+
+## CouchDB boundary (production vs. tests)
+
+Production/UI code never opens a direct CouchDB connection — it only ever reaches
+`obsyncian-server`. This is enforced structurally: the sync engine
+(`LocalDatabase`, `Replicator`) depends solely on an injected `PouchDB.Database`
+handle, and the only production factory that builds a remote handle
+(`createRemotePouch`) builds a **gateway** URL. There is no code path from `src/`
+to a raw CouchDB URL.
+
+Direct CouchDB access lives **only in the integration test suite**, which supplies
+its own `createHttpPouch(...)` helper (under `tests/`) and injects it into the
+same real `Replicator`/`LocalDatabase`. This validates our replication logic
+against real CouchDB without a gateway. Responsibilities split across repos:
+
+- **Plugin integration tests** — engine ↔ real CouchDB directly: proves *our*
+  replication logic is correct.
+- **Server integration tests** (in `obsyncian-server`) — replication *through the
+  gateway*, plus cross-vault isolation: proves the gateway's auth/routing.
+- **Manual E2E** — plugin ↔ `obsyncian-server` ↔ CouchDB, the full path, run as a
+  cross-repo human check once the server's gateway phase is available.
 
 ## Scaffold
 
@@ -54,14 +114,15 @@ obsyncian/
 ├── package.json             # + pouchdb-core, pouchdb-adapter-idb,
 │                            #   pouchdb-replication, transform-pouch, diff-match-patch
 ├── esbuild.config.mjs       # bundler (from sample plugin)
-├── docker-compose.yml       # LOCAL DEV/TEST CouchDB only (not production)
+├── docker-compose.yml       # CouchDB for the INTEGRATION TEST SUITE only
 ├── src/
 │   ├── main.ts              # Plugin entry: lifecycle, wiring, commands
 │   ├── settings.ts          # Settings data model + defaults
-│   ├── SettingsTab.ts       # Settings UI (server URL, creds, db, passphrase, toggles)
+│   ├── SettingsTab.ts       # Settings UI (server URL, vault id, sync credential, toggles)
 │   ├── db/
 │   │   ├── LocalDatabase.ts # PouchDB instance, doc CRUD, changes feed
-│   │   └── Replicator.ts    # live sync({live,retry}) to remote CouchDB, status events
+│   │   ├── Replicator.ts    # live sync({live,retry}) to the gateway, status events
+│   │   └── createPouch.ts   # local (idb) + remote (gateway URL + requestUrl fetch) factories
 │   ├── vault/
 │   │   ├── VaultWatcher.ts  # Obsidian create/modify/delete/rename → DB
 │   │   └── VaultWriter.ts   # DB changes → vault files (create/modify/delete/rename)
@@ -146,8 +207,9 @@ PouchDB surfaces conflicts as multiple leaf revisions.
 - **Connectivity:** live `sync` uses `{ retry: true }` so drops auto-reconnect
   with backoff. `Replicator` emits `connected`/`paused`/`error` states, surfaced
   in the status bar — never a silent stall.
-- **Auth/config errors:** invalid URL/credentials/db reported clearly via a
-  "Test connection" button in settings and in the status bar, not swallowed.
+- **Auth/config errors:** invalid server URL / vault id / sync credential reported
+  clearly via a "Test connection" button in settings and in the status bar, not
+  swallowed.
 - **Decryption failures:** hard error for the affected doc — not written to the
   vault; logged and flagged. Prevents corrupting notes with wrong-passphrase data.
 - **Startup safety:** on first load, run an initial reconciliation pass (compare
@@ -159,15 +221,25 @@ PouchDB surfaces conflicts as multiple leaf revisions.
 
 ## Testing strategy
 
-- **Unit tests** (vitest/jest): `chunker` (split/join round-trip, dedup),
-  `encryption` (encrypt→decrypt round-trip, wrong-passphrase fails),
-  `ConflictResolver` (clean merge vs. overlap detection), `FileDoc` mapping.
-- **Integration tests:** PouchDB in-memory adapter ↔ CouchDB test instance
-  (Docker) — push/pull a note, verify live change propagation, simulate a
-  conflict and assert resolution.
-- **Manual test matrix:** two vaults against one CouchDB — create/edit/delete/
-  rename/move, large binary, offline-then-reconnect, encrypted vs. plaintext.
-- `docker-compose.yml` provides a reproducible local CouchDB for dev/test.
+See "CouchDB boundary" for the rule: production/UI code never touches CouchDB
+directly; only the integration suite does, via injection.
+
+- **Unit tests** (vitest): pure logic with PouchDB's in-memory adapter and fakes —
+  `chunker` (split/join round-trip, dedup), `encryption` (encrypt→decrypt
+  round-trip, wrong-passphrase fails), `ConflictResolver` (clean merge vs. overlap
+  detection), `FileDoc` mapping, vault bridge, `remoteUrlFor`. No network. This is
+  the default `npm test` run.
+- **Integration tests** (CouchDB-only, opt-in behind an env flag): a `createHttpPouch`
+  helper opens a **direct** connection to the docker CouchDB and injects it into
+  the real `Replicator`/`LocalDatabase` — push/pull a note, verify live change
+  propagation, simulate a conflict and assert resolution. This is the *only* code
+  that talks to CouchDB directly, and it lives under `tests/`.
+- **Manual E2E:** the real plugin against a running `obsyncian-server` (its
+  docker-compose + a provisioned vault + credential), two vaults on one account —
+  create/edit/delete/rename, offline-then-reconnect. Depends on the server's
+  gateway phase being available; the automated integration suite gives confidence
+  in the meantime.
+- `docker-compose.yml` provides the reproducible CouchDB for the integration suite.
 
 ## Build sequence (milestones within v1)
 
@@ -189,9 +261,10 @@ Each milestone is independently testable and leaves the plugin in a working stat
 ## Release phasing
 
 - **Initial release (v0.1, notes-only):** milestones 1–3 — live bidirectional
-  sync of markdown notes via CouchDB, with loop suppression and basic
-  last-write-wins conflict handling. Goal: dogfood real sync on local
-  environments (two vaults ↔ local docker CouchDB) before adding complexity.
+  sync of markdown notes via the gateway, with loop suppression and basic
+  last-write-wins conflict handling. Verified by the automated integration suite
+  (engine ↔ docker CouchDB) and, once the server's gateway phase is available,
+  dogfooded end-to-end (two vaults ↔ `obsyncian-server`) before adding complexity.
 - **Subsequent releases:** milestones 4 (chunking + binaries), 5 (conflict UI),
   6 (encryption), 7 (hardening) layered on incrementally.
 
