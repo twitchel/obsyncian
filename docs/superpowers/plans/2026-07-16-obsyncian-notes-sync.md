@@ -1564,18 +1564,25 @@ git commit -m "feat: add startup Reconciler"
 
 **Files:**
 - Create: `src/settings.ts`
+- Create: `src/db/httpAuth.ts`
 - Create: `src/db/obsidianFetch.ts`
 - Create: `src/db/createPouch.ts`
 - Create: `src/SettingsTab.ts`
 - Test: `tests/settings.test.ts`
+- Test: `tests/db/httpAuth.test.ts`
 
 **Interfaces:**
 - Produces:
   - `interface ObsyncianSettings { serverUrl: string; vaultId: string; syncUsername: string; syncPassword: string }` — server-oriented (obsyncian-server base URL, opaque vault id, issued sync credential). No CouchDB db name.
   - `const DEFAULT_SETTINGS: ObsyncianSettings`
   - `function remoteUrlFor(settings: ObsyncianSettings): string` — builds the **gateway** URL `<serverUrl>/db/<vaultId>` (trims trailing slash on `serverUrl`).
-  - `obsidianFetch(input, init): Promise<Response>` — a `fetch`-compatible function backed by Obsidian's `requestUrl` (bypasses CORS; returns non-2xx as responses).
-  - `createPouch.ts`: `createLocalPouch(name: string): PouchDB.Database` (idb) and `createRemotePouch(settings: ObsyncianSettings): PouchDB.Database` (gateway URL + `obsidianFetch` + `skip_setup: true` + Basic auth), plus a shared configured `PouchDB` export.
+  - `function isInsecureServerUrl(serverUrl: string): boolean` — true when the URL would send the credential over cleartext `http:` to a **non-loopback** host (drives the settings warning). `localhost` / `127.0.0.1` / `::1` are exempt; empty/unparseable → false.
+  - `httpAuth.ts` (pure, no `obsidian` import — unit-tested):
+    - `basicAuthHeader(username, password): string` — UTF-8-safe `"Basic <base64>"`.
+    - `sameOrigin(url, base): boolean` — scheme+host+port equality (false on parse error).
+    - `authHeadersFor(url, serverUrl, username, password): Record<string,string>` — returns the `Authorization` header **only** when a username is set AND `url` targets the configured server's origin, so the credential is never attached to any other host.
+  - `obsidianFetch(input, init): Promise<Response>` — a `fetch`-compatible function backed by Obsidian's `requestUrl` (bypasses CORS; returns non-2xx as responses). Auth is NOT its concern.
+  - `createPouch.ts`: `createLocalPouch(name: string): PouchDB.Database` (idb) and `createRemotePouch(settings: ObsyncianSettings): PouchDB.Database`. The remote handle wraps `obsidianFetch` in a per-request **origin-scoped** auth-injecting fetch (via `authHeadersFor`) rather than PouchDB's `auth` option (which is unreliable when a custom `fetch` is supplied), plus `skip_setup: true`. Also a shared configured `PouchDB` export.
   - `class ObsyncianSettingTab extends PluginSettingTab` (manual-tested).
 
 - [ ] **Step 1: Write the failing test**
@@ -1583,7 +1590,7 @@ git commit -m "feat: add startup Reconciler"
 ```ts
 // tests/settings.test.ts
 import { describe, it, expect } from "vitest";
-import { DEFAULT_SETTINGS, remoteUrlFor } from "../src/settings";
+import { DEFAULT_SETTINGS, remoteUrlFor, isInsecureServerUrl } from "../src/settings";
 
 describe("settings", () => {
   it("has empty defaults", () => {
@@ -1598,6 +1605,24 @@ describe("settings", () => {
     expect(
       remoteUrlFor({ serverUrl: "https://sync.example.com", vaultId: "abc", syncUsername: "", syncPassword: "" })
     ).toBe("https://sync.example.com/db/abc");
+  });
+});
+
+describe("isInsecureServerUrl", () => {
+  it("flags cleartext http to a remote host", () => {
+    expect(isInsecureServerUrl("http://sync.example.com")).toBe(true);
+  });
+  it("allows https", () => {
+    expect(isInsecureServerUrl("https://sync.example.com")).toBe(false);
+  });
+  it("exempts loopback http for local dev", () => {
+    expect(isInsecureServerUrl("http://localhost:8080")).toBe(false);
+    expect(isInsecureServerUrl("http://127.0.0.1:5984")).toBe(false);
+    expect(isInsecureServerUrl("http://[::1]:8080")).toBe(false);
+  });
+  it("returns false for empty/unparseable input", () => {
+    expect(isInsecureServerUrl("")).toBe(false);
+    expect(isInsecureServerUrl("not a url")).toBe(false);
   });
 });
 ```
@@ -1630,14 +1655,122 @@ export function remoteUrlFor(settings: ObsyncianSettings): string {
   const base = settings.serverUrl.replace(/\/+$/, "");
   return `${base}/db/${settings.vaultId}`;
 }
+
+// True when the server URL would send HTTP Basic over cleartext to a non-loopback
+// host. Loopback (localhost / 127.0.0.1 / ::1) is exempt so local dev over http is
+// friction-free. Empty/unparseable input is not flagged here (handled elsewhere).
+export function isInsecureServerUrl(serverUrl: string): boolean {
+  let u: URL;
+  try {
+    u = new URL(serverUrl);
+  } catch {
+    return false;
+  }
+  if (u.protocol !== "http:") return false;
+  const host = u.hostname; // IPv6 hostname is bracket-less, e.g. "::1"
+  const loopback = host === "localhost" || host === "127.0.0.1" || host === "::1";
+  return !loopback;
+}
 ```
 
 - [ ] **Step 4: Run test to verify it passes**
 
 Run: `npx vitest run tests/settings.test.ts`
-Expected: PASS (2 tests).
+Expected: PASS (6 tests).
 
-- [ ] **Step 5: Write `src/db/obsidianFetch.ts`**
+- [ ] **Step 5: Write the failing test for `httpAuth`**
+
+```ts
+// tests/db/httpAuth.test.ts
+import { describe, it, expect } from "vitest";
+import { basicAuthHeader, sameOrigin, authHeadersFor } from "../../src/db/httpAuth";
+
+describe("basicAuthHeader", () => {
+  it("builds a UTF-8-safe Basic header", () => {
+    expect(basicAuthHeader("user", "pass")).toBe(
+      "Basic " + Buffer.from("user:pass", "utf8").toString("base64")
+    );
+  });
+});
+
+describe("sameOrigin", () => {
+  it("matches same scheme+host+port", () => {
+    expect(sameOrigin("https://h.example.com/db/v/_changes", "https://h.example.com")).toBe(true);
+  });
+  it("rejects a different host or scheme", () => {
+    expect(sameOrigin("https://evil.example.com/x", "https://h.example.com")).toBe(false);
+    expect(sameOrigin("http://h.example.com/x", "https://h.example.com")).toBe(false);
+  });
+  it("returns false on unparseable input", () => {
+    expect(sameOrigin("not a url", "https://h.example.com")).toBe(false);
+  });
+});
+
+describe("authHeadersFor", () => {
+  it("attaches auth to the configured server origin", () => {
+    const h = authHeadersFor("https://h.example.com/db/v/_bulk_docs", "https://h.example.com", "u", "p");
+    expect(h.Authorization).toBe(basicAuthHeader("u", "p"));
+  });
+  it("omits auth for a foreign origin (no credential leak)", () => {
+    expect(authHeadersFor("https://evil.example.com/x", "https://h.example.com", "u", "p")).toEqual({});
+  });
+  it("omits auth when no username is configured", () => {
+    expect(authHeadersFor("https://h.example.com/x", "https://h.example.com", "", "")).toEqual({});
+  });
+});
+```
+
+- [ ] **Step 6: Run test to verify it fails**
+
+Run: `npx vitest run tests/db/httpAuth.test.ts`
+Expected: FAIL — cannot find module `../../src/db/httpAuth`.
+
+- [ ] **Step 7: Write `src/db/httpAuth.ts`**
+
+Pure auth helpers, kept free of any `obsidian` import so they unit-test in Node.
+The origin check is the key safety property: the credential is attached **only**
+to requests aimed at the configured server, so a mistyped URL (or any request to a
+different host) never carries it.
+
+```ts
+// src/db/httpAuth.ts
+export function basicAuthHeader(username: string, password: string): string {
+  const raw = `${username}:${password}`;
+  const b64 =
+    typeof Buffer !== "undefined"
+      ? Buffer.from(raw, "utf8").toString("base64")
+      : btoa(unescape(encodeURIComponent(raw)));
+  return `Basic ${b64}`;
+}
+
+export function sameOrigin(url: string, base: string): boolean {
+  try {
+    return new URL(url).origin === new URL(base).origin;
+  } catch {
+    return false;
+  }
+}
+
+// Authorization header for a request to `url`, attached only when a username is
+// set AND the request targets the configured server's origin.
+export function authHeadersFor(
+  url: string,
+  serverUrl: string,
+  username: string,
+  password: string
+): Record<string, string> {
+  if (!username) return {};
+  if (!sameOrigin(url, serverUrl)) return {};
+  return { Authorization: basicAuthHeader(username, password) };
+}
+```
+
+- [ ] **Step 8: Run test to verify it passes**
+
+Run: `npx vitest run tests/db/httpAuth.test.ts`
+Expected: PASS (7 tests).
+
+- [ ] **Step 9: Write `src/db/obsidianFetch.ts`**
 
 This is a `fetch`-compatible wrapper over Obsidian's `requestUrl`. Native
 requests bypass CORS, so replication works against the gateway (and any CouchDB)
@@ -1680,7 +1813,12 @@ export async function obsidianFetch(
 }
 ```
 
-- [ ] **Step 6: Write `src/db/createPouch.ts`**
+- [ ] **Step 10: Write `src/db/createPouch.ts`**
+
+The remote handle injects auth **itself**, per request, via an origin-scoped
+`authHeadersFor` — not via PouchDB's `auth` option, which is unreliable when a
+custom `fetch` is supplied and could otherwise send unauthenticated requests. The
+header is merged onto whatever headers PouchDB set, then handed to `obsidianFetch`.
 
 ```ts
 // src/db/createPouch.ts
@@ -1690,6 +1828,7 @@ import http from "pouchdb-adapter-http";
 import replication from "pouchdb-replication";
 import { ObsyncianSettings, remoteUrlFor } from "../settings";
 import { obsidianFetch } from "./obsidianFetch";
+import { authHeadersFor } from "./httpAuth";
 
 PouchDB.plugin(idb).plugin(http).plugin(replication);
 
@@ -1702,13 +1841,18 @@ export function createLocalPouch(name: string): PouchDB.Database {
 // cannot create databases — vaults are admin-provisioned server-side).
 export function createRemotePouch(settings: ObsyncianSettings): PouchDB.Database {
   const url = remoteUrlFor(settings);
-  const options = {
-    skip_setup: true,
-    fetch: obsidianFetch,
-    ...(settings.syncUsername
-      ? { auth: { username: settings.syncUsername, password: settings.syncPassword } }
-      : {}),
+
+  // Origin-scoped, auth-injecting fetch: attaches Basic auth only for requests to
+  // the configured server's origin, so the credential never leaks to another host.
+  const authedFetch = (input: string | Request, init?: RequestInit): Promise<Response> => {
+    const reqUrl = typeof input === "string" ? input : input.url;
+    const headers = new Headers(init?.headers as HeadersInit | undefined);
+    const extra = authHeadersFor(reqUrl, settings.serverUrl, settings.syncUsername, settings.syncPassword);
+    for (const [k, v] of Object.entries(extra)) headers.set(k, v);
+    return obsidianFetch(input, { ...init, headers });
   };
+
+  const options = { skip_setup: true, fetch: authedFetch };
   // Cast: `fetch` is a valid PouchDB option but may be absent from the typings.
   return new PouchDB(url, options as PouchDB.Configuration.RemoteDatabaseConfiguration);
 }
@@ -1716,18 +1860,29 @@ export function createRemotePouch(settings: ObsyncianSettings): PouchDB.Database
 export { PouchDB };
 ```
 
-- [ ] **Step 7: Write `src/SettingsTab.ts`**
+- [ ] **Step 11: Write `src/SettingsTab.ts`**
 
 ```ts
 // src/SettingsTab.ts
 import { App, Notice, PluginSettingTab, Setting } from "obsidian";
 import type ObsyncianPlugin from "./main";
+import { isInsecureServerUrl } from "./settings";
 import { createRemotePouch } from "./db/createPouch";
 import { Replicator } from "./db/Replicator";
 
 export class ObsyncianSettingTab extends PluginSettingTab {
   constructor(app: App, private plugin: ObsyncianPlugin) {
     super(app, plugin);
+  }
+
+  private banner(containerEl: HTMLElement, cls: string): HTMLElement {
+    const el = containerEl.createEl("div", { cls });
+    el.style.border = "1px solid var(--background-modifier-border)";
+    el.style.borderRadius = "6px";
+    el.style.padding = "8px 10px";
+    el.style.marginBottom = "12px";
+    el.style.fontSize = "var(--font-ui-smaller)";
+    return el;
   }
 
   display(): void {
@@ -1737,7 +1892,7 @@ export class ObsyncianSettingTab extends PluginSettingTab {
 
     // Security notice: the sync credential is stored unencrypted in this plugin's
     // data.json (inside the vault). Warn the user so they don't sync it around.
-    const warn = containerEl.createEl("div", { cls: "obsyncian-warning" });
+    const warn = this.banner(containerEl, "obsyncian-warning");
     warn.createEl("strong", { text: "Security: " });
     warn.appendText(
       "Your sync username/password are stored unencrypted in this plugin's " +
@@ -1745,11 +1900,21 @@ export class ObsyncianSettingTab extends PluginSettingTab {
         "from any external sync (git, Dropbox, iCloud). If a credential leaks, " +
         "rotate it on your Obsyncian server."
     );
-    warn.style.border = "1px solid var(--background-modifier-border)";
-    warn.style.borderRadius = "6px";
-    warn.style.padding = "8px 10px";
-    warn.style.marginBottom = "12px";
-    warn.style.fontSize = "var(--font-ui-smaller)";
+
+    // Cleartext-transport warning: http: to a non-loopback host would send the
+    // credential in the clear. Created once and toggled in place (no full
+    // re-render, which would drop text-field focus mid-typing).
+    const insecure = this.banner(containerEl, "obsyncian-insecure");
+    insecure.style.borderColor = "var(--text-error)";
+    insecure.createEl("strong", { text: "Insecure connection: " });
+    insecure.appendText(
+      "Server URL uses http:// to a remote host, so your credential and notes " +
+        "travel unencrypted. Use https:// for anything other than localhost."
+    );
+    const refreshInsecure = () => {
+      insecure.style.display = isInsecureServerUrl(this.plugin.settings.serverUrl) ? "" : "none";
+    };
+    refreshInsecure();
 
     new Setting(containerEl)
       .setName("Server URL")
@@ -1760,6 +1925,7 @@ export class ObsyncianSettingTab extends PluginSettingTab {
           .onChange(async (v) => {
             this.plugin.settings.serverUrl = v.trim();
             await this.plugin.saveSettings();
+            refreshInsecure();
           })
       );
 
@@ -1816,7 +1982,7 @@ export class ObsyncianSettingTab extends PluginSettingTab {
 }
 ```
 
-- [ ] **Step 8: Add a Security section to `README.md`**
+- [ ] **Step 12: Add a Security section to `README.md`**
 
 Create or append `README.md` with a Security section documenting the credential
 storage (same message as the settings warning), so the risk is discoverable
@@ -1831,6 +1997,10 @@ outside the app:
   plugins) so your credential does not travel with your notes. Credentials are
   per-vault and revocable/rotatable on your Obsyncian server — if one leaks,
   rotate it there.
+- **Use HTTPS.** Point Server URL at an `https://` server (localhost is the only
+  http exception). The plugin warns in settings when a remote `http://` URL would
+  send your credential in cleartext, and only ever attaches your credential to the
+  configured server's origin.
 - **No end-to-end encryption yet (v0.1).** Notes are stored in plaintext on the
   server; use only a server you trust until the encryption milestone lands.
 - **Replicated documents are treated as untrusted:** the plugin validates every
@@ -1838,16 +2008,16 @@ outside the app:
   no writes to `.obsidian/` or `.trash/`).
 ```
 
-- [ ] **Step 9: Verify compile + tests**
+- [ ] **Step 13: Verify compile + tests**
 
 Run: `npx tsc -noEmit -skipLibCheck && npm test`
 Expected: no type errors; all tests pass.
 
-- [ ] **Step 10: Commit**
+- [ ] **Step 14: Commit**
 
 ```bash
-git add src/settings.ts src/db/obsidianFetch.ts src/db/createPouch.ts src/SettingsTab.ts tests/settings.test.ts README.md
-git commit -m "feat: add server-oriented settings, requestUrl fetch, and pouch factory"
+git add src/settings.ts src/db/httpAuth.ts src/db/obsidianFetch.ts src/db/createPouch.ts src/SettingsTab.ts tests/settings.test.ts tests/db/httpAuth.test.ts README.md
+git commit -m "feat: add server-oriented settings, origin-scoped auth, and pouch factory"
 ```
 
 ---
@@ -2283,7 +2453,28 @@ Perform and confirm each:
 
 Expected: all behave as described.
 
-- [ ] **Step 6: Commit**
+- [ ] **Step 6: Manual E2E — verify auth delivery and transport hardening**
+
+These confirm the origin-scoped auth injection (the `auth`-option unreliability
+fix) and the transport warning actually work against a real gateway:
+1. **Auth is enforced:** in Vault A, change the Sync password to a wrong value →
+   click **Test** → expect a failure Notice (401), not "Connection OK". Restore the
+   correct password → **Test** succeeds. This proves our injected
+   `Authorization` header is what authenticates (not a silently-unauthenticated
+   request that only works because the gateway is open).
+2. **Cleartext warning:** set Server URL to an `http://` non-loopback host (e.g.
+   `http://example.com`) → the red "Insecure connection" banner appears; switch to
+   `https://…` or `http://localhost` → it disappears.
+3. **Redirect characterization (document, don't assume):** with a proxy/gateway
+   configured to 30x-redirect `/db/...` to another origin, observe (via the server
+   logs or a network capture) whether Obsidian's `requestUrl` follows the redirect
+   and whether it re-sends the `Authorization` header cross-origin. Record the
+   finding in the README security notes. Because the plugin only targets a trusted,
+   same-origin `obsyncian-server`, this is a documented residual risk, not a blocker.
+
+Expected: (1) and (2) behave as described; (3) is observed and written down.
+
+- [ ] **Step 7: Commit**
 
 ```bash
 git add src/main.ts

@@ -70,6 +70,23 @@ endpoint with no server-side CORS configuration. (This mirrors how Self-hosted
 LiveSync operates.) PouchDB replication uses long-poll `_changes`, which
 `requestUrl` supports; continuous streaming feeds are not required.
 
+**Auth is injected by our fetch wrapper, not by PouchDB.** When a custom `fetch`
+is supplied, `pouchdb-adapter-http` does not reliably apply its own `auth` option,
+so relying on it risks sending *unauthenticated* requests (which fail closed at the
+gateway with 401, but still break sync). The wrapper therefore builds the
+`Authorization: Basic …` header itself from the configured sync credential. To
+avoid ever leaking the credential to an unintended host, the wrapper attaches that
+header **only when the request's origin matches the configured `Server URL`
+origin**; requests to any other origin are sent without it.
+
+**Redirect caveat.** `requestUrl` follows HTTP redirects internally (Electron
+`net`), and those hops are not visible to our wrapper, so a cross-origin redirect
+from the endpoint could carry the auth header to the redirect target. Because the
+plugin only ever talks to a trusted, same-origin `obsyncian-server` gateway (a
+reverse proxy that does not issue cross-origin redirects), residual risk is low;
+the implementation includes a verification step characterizing `requestUrl`'s
+redirect behavior, and this is documented rather than silently assumed.
+
 ## CouchDB boundary (production vs. tests)
 
 Production/UI code never opens a direct CouchDB connection — it only ever reaches
@@ -258,6 +275,14 @@ trust boundaries are treated explicitly:
   storage and recommend excluding `.obsidian/plugins/obsyncian/data.json` from any
   external sync. Errors surfaced to the UI/log are scrubbed so they never echo the
   credential.
+
+- **Transport: HTTPS is expected; cleartext is warned.** HTTP Basic sends the
+  credential on every request, so plaintext transport would expose it. The settings
+  UI warns when `Server URL` uses `http:` for a non-loopback host (`localhost` /
+  `127.0.0.1` / `[::1]` are exempt so local dev over HTTP is friction-free). The
+  credential-injecting fetch wrapper is origin-scoped (see "CORS / requestUrl
+  fetch") so the credential is never attached to a host other than the configured
+  server. `requestUrl` performs normal TLS certificate validation.
 
 ## Testing strategy
 
