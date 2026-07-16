@@ -219,6 +219,46 @@ PouchDB surfaces conflicts as multiple leaf revisions.
   configurable "keep deleted files" grace), so a delete on one device does not
   irrecoverably wipe another mid-sync.
 
+## Security model & trust boundaries
+
+The sync engine is only as trustworthy as the endpoint it replicates from. Two
+trust boundaries are treated explicitly:
+
+- **Replicated documents are UNTRUSTED input; writes are confined to the vault.**
+  Every field of a pulled document — including `_id` / `path` — is
+  attacker-influenceable by anyone able to write to the backing CouchDB (a
+  malicious or compromised server, a leaked backend service account, or a future
+  gateway isolation bug). Without a guard, replication is an arbitrary-file-write
+  primitive: a doc with `path` = `../../etc/x.md` or `.obsidian/app.md` could
+  escape the vault or clobber another plugin's config.
+
+  The DB→vault write path therefore validates every path through a single pure
+  `normalizeVaultPath()` choke point in `VaultWriter` (which the `Reconciler` also
+  routes through). It **rejects** absolute paths (leading `/`, Windows drive
+  letters, `\\` UNC), any `.` or `..` path segment, backslashes, and null bytes;
+  for the notes-only release it also rejects dot-folders (`.obsidian/`, `.trash/`,
+  …). The safety argument is structural, not heuristic: **a path that is neither
+  absolute nor contains a `..` segment cannot resolve outside the vault root**, so
+  the guard *provably* confines writes to the vault. Obsidian's `Vault` API
+  normalization is a backstop, not the primary gate — we never rely on it
+  implicitly. Rejected documents are dropped and logged, never written.
+
+- **Sync credentials are stored at rest in plaintext (documented, revocable).**
+  Obsidian persists plugin settings via `saveData()` to
+  `.obsidian/plugins/obsyncian/data.json`; the per-vault sync username/password
+  live there unencrypted. This matters because a sync plugin's users often also
+  sync `.obsidian/` (git, Dropbox, iCloud, another plugin), which would carry the
+  credential along. We deliberately do **not** encrypt it with a user passphrase:
+  the credential must be available unattended at every startup to auto-start sync,
+  so the decryption key would have to live locally too — encryption theater that
+  also breaks the zero-friction UX. Instead we rely on the credential's server-side
+  properties — it is **per-vault, hashed server-side, and revocable/rotatable**
+  (see `obsyncian-server`) — so leakage is *recoverable* (rotate the credential)
+  rather than catastrophic. The settings UI and README warn about the plaintext
+  storage and recommend excluding `.obsidian/plugins/obsyncian/data.json` from any
+  external sync. Errors surfaced to the UI/log are scrubbed so they never echo the
+  credential.
+
 ## Testing strategy
 
 See "CouchDB boundary" for the rule: production/UI code never touches CouchDB

@@ -19,6 +19,19 @@
 - PouchDB instances are injected into `LocalDatabase` and `Replicator` (dependency injection) so unit tests use the memory adapter, integration tests use a direct http adapter, and production uses idb (local) + a gateway http handle (remote).
 - Test runner: vitest, node environment. Every core module ships with tests.
 - Node 18+ assumed (for global `fetch` / `crypto`).
+- **Security — replicated docs are untrusted:** every document pulled from the
+  remote (including its `path`/`_id`) is attacker-influenceable. The DB→vault write
+  path MUST validate paths through the pure `normalizeVaultPath()` guard (Task 8)
+  before touching the filesystem, rejecting absolute paths, `.`/`..` segments,
+  backslashes, null bytes, and (for v0.1) dot-folders. A path with no `..` segment
+  that is not absolute cannot escape the vault root — this guard is the primary
+  gate; Obsidian's API normalization is only a backstop. Rejected docs are
+  dropped-and-logged, never written.
+- **Security — credentials at rest:** the sync username/password are stored
+  unencrypted in `data.json` (in-vault). This is accepted for v0.1 and mitigated by
+  documentation (settings warning + README) and the credential being per-vault and
+  revocable/rotatable server-side. Do NOT log the credential or the full endpoint;
+  scrub error strings before surfacing them.
 
 ---
 
@@ -1120,19 +1133,127 @@ git commit -m "feat: add VaultWatcher (vault events to DB)"
 
 ---
 
-### Task 8: VaultWriter (DB changes → vault)
+### Task 8: Path-safety guard + VaultWriter (DB changes → vault)
+
+Replicated documents are untrusted (see Global Constraints). Before the plugin
+writes any pulled document to disk it MUST validate the path so a hostile server
+cannot escape the vault (`../../etc/x.md`) or clobber other plugins' config
+(`.obsidian/app.md`). This task builds the pure `normalizeVaultPath()` guard
+first, then has `VaultWriter` route every write and delete through it. Because the
+`Reconciler` (Task 9) applies DB→vault changes via `VaultWriter.apply`, this one
+choke point covers the whole DB→vault path.
 
 **Files:**
+- Create: `src/vault/pathSafety.ts`
 - Create: `src/vault/VaultWriter.ts`
+- Test: `tests/vault/pathSafety.test.ts`
 - Test: `tests/vault/VaultWriter.test.ts`
 
 **Interfaces:**
 - Consumes: `VaultAdapter` (Task 6), `ChangeSuppressor` (Task 3), `FileDoc`/`isNote` (Task 2).
 - Produces:
+  - `function normalizeVaultPath(path: string): string | null` — returns a cleaned
+    vault-relative path, or `null` if the path is unsafe. Rejects: empty/whitespace,
+    absolute paths (leading `/`, Windows drive letter like `C:`, `\\` UNC),
+    backslashes, null bytes, any `.` or `..` path segment, and (v0.1) any path whose
+    first segment starts with a dot (`.obsidian/`, `.trash/`, …). A path that is not
+    absolute and has no `..` segment cannot resolve outside the vault root, so this
+    is the primary gate. Pure and Obsidian-free (unit-tested in Node).
   - `class VaultWriter` constructed as `new VaultWriter(adapter: VaultAdapter, suppressor: ChangeSuppressor)`
-  - `apply(doc: FileDoc): Promise<void>` — writes/deletes the vault file to match the doc. Suppresses the resulting vault event. Skips write when vault content already equals doc content (defense against loops). Ignores non-notes.
+  - `apply(doc: FileDoc): Promise<void>` — writes/deletes the vault file to match the doc. **Drops (and does not write) any doc whose `doc.path` fails `normalizeVaultPath`.** Suppresses the resulting vault event. Skips write when vault content already equals doc content (defense against loops). Ignores non-notes.
 
-- [ ] **Step 1: Write the failing test**
+- [ ] **Step 1: Write the failing test for the path guard**
+
+```ts
+// tests/vault/pathSafety.test.ts
+import { describe, it, expect } from "vitest";
+import { normalizeVaultPath } from "../../src/vault/pathSafety";
+
+describe("normalizeVaultPath", () => {
+  it("accepts ordinary vault-relative note paths", () => {
+    expect(normalizeVaultPath("a.md")).toBe("a.md");
+    expect(normalizeVaultPath("Notes/sub/b.md")).toBe("Notes/sub/b.md");
+  });
+
+  it("trims redundant slashes but keeps the path rooted in the vault", () => {
+    expect(normalizeVaultPath("Notes//b.md")).toBe("Notes/b.md");
+    expect(normalizeVaultPath("./a.md")).toBe("a.md");
+  });
+
+  it("rejects parent-directory traversal", () => {
+    expect(normalizeVaultPath("../evil.md")).toBeNull();
+    expect(normalizeVaultPath("Notes/../../evil.md")).toBeNull();
+    expect(normalizeVaultPath("a/../../b.md")).toBeNull();
+  });
+
+  it("rejects absolute paths and drive/UNC prefixes", () => {
+    expect(normalizeVaultPath("/etc/evil.md")).toBeNull();
+    expect(normalizeVaultPath("C:/Windows/x.md")).toBeNull();
+    expect(normalizeVaultPath("\\\\server\\share\\x.md")).toBeNull();
+  });
+
+  it("rejects backslashes and null bytes", () => {
+    expect(normalizeVaultPath("a\\b.md")).toBeNull();
+    expect(normalizeVaultPath("a .md")).toBeNull();
+  });
+
+  it("rejects dot-folders in v0.1 (config/trash tampering)", () => {
+    expect(normalizeVaultPath(".obsidian/app.md")).toBeNull();
+    expect(normalizeVaultPath(".trash/old.md")).toBeNull();
+  });
+
+  it("rejects empty or whitespace-only paths", () => {
+    expect(normalizeVaultPath("")).toBeNull();
+    expect(normalizeVaultPath("   ")).toBeNull();
+  });
+});
+```
+
+- [ ] **Step 2: Run test to verify it fails**
+
+Run: `npx vitest run tests/vault/pathSafety.test.ts`
+Expected: FAIL — cannot find module `../../src/vault/pathSafety`.
+
+- [ ] **Step 3: Write the path guard**
+
+```ts
+// src/vault/pathSafety.ts
+// Validates untrusted, replicated document paths before they are written to the
+// vault. A path that is not absolute and contains no ".." segment cannot resolve
+// outside the vault root, so rejecting those (plus backslashes / null bytes /
+// dot-folders) provably confines writes to the vault. Pure — no Obsidian import.
+export function normalizeVaultPath(path: string): string | null {
+  if (typeof path !== "string") return null;
+  const raw = path.trim();
+  if (raw === "") return null;
+
+  // Reject null bytes and backslashes outright (separator confusion / injection).
+  if (raw.includes(" ")) return null;
+  if (raw.includes("\\")) return null;
+
+  // Reject absolute paths: POSIX root, Windows drive letter, UNC (\\ already caught).
+  if (raw.startsWith("/")) return null;
+  if (/^[a-zA-Z]:/.test(raw)) return null;
+
+  const segments = raw.split("/").filter((s) => s !== "" && s !== ".");
+  if (segments.length === 0) return null;
+
+  // Any parent-traversal segment escapes the vault — reject.
+  if (segments.some((s) => s === "..")) return null;
+
+  // v0.1: never write into dot-folders (.obsidian/, .trash/, …).
+  if (segments[0].startsWith(".")) return null;
+
+  return segments.join("/");
+}
+```
+
+- [ ] **Step 4: Run test to verify it passes**
+
+Run: `npx vitest run tests/vault/pathSafety.test.ts`
+Expected: PASS (7 tests).
+
+- [ ] **Step 5: Write the failing VaultWriter test**
 
 ```ts
 // tests/vault/VaultWriter.test.ts
@@ -1186,21 +1307,47 @@ describe("VaultWriter", () => {
     await writer.apply(doc);
     expect(await adapter.exists("p.png")).toBe(false);
   });
+
+  it("drops docs with unsafe (traversal / dot-folder) paths, writing nothing", async () => {
+    const adapter = new FakeVaultAdapter();
+    const suppressor = new ChangeSuppressor();
+    const writer = new VaultWriter(adapter, suppressor);
+    for (const bad of ["../evil.md", "Notes/../../evil.md", "/etc/evil.md", ".obsidian/app.md"]) {
+      await writer.apply({ _id: bad, type: "note", path: bad, content: "x", mtime: 1, ctime: 1, size: 1 });
+      expect(await adapter.exists(bad)).toBe(false);
+      expect(suppressor.consume(bad)).toBe(false); // no suppression => never attempted a write
+    }
+  });
+
+  it("does not delete a vault file when a deleted doc has an unsafe path", async () => {
+    const adapter = new FakeVaultAdapter();
+    const writer = new VaultWriter(adapter, new ChangeSuppressor());
+    await adapter.write("keep.md", "safe");
+    await writer.apply({ _id: "../keep.md", type: "note", path: "../keep.md", content: "", mtime: 9, ctime: 1, size: 0, deleted: true });
+    expect(await adapter.exists("keep.md")).toBe(true);
+  });
 });
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [ ] **Step 6: Run test to verify it fails**
 
 Run: `npx vitest run tests/vault/VaultWriter.test.ts`
 Expected: FAIL — cannot find module `../../src/vault/VaultWriter`.
 
-- [ ] **Step 3: Write minimal implementation**
+- [ ] **Step 7: Write minimal implementation**
+
+The very first thing `apply` does is run the untrusted `doc.path` through
+`normalizeVaultPath`. A `null` result means the path is unsafe (traversal,
+absolute, dot-folder, …) — the doc is dropped and logged, and nothing (write or
+delete) touches the filesystem. All subsequent filesystem calls use the validated
+`safePath`, never the raw `doc.path`.
 
 ```ts
 // src/vault/VaultWriter.ts
 import { VaultAdapter } from "./VaultAdapter";
 import { ChangeSuppressor } from "./ChangeSuppressor";
 import { FileDoc, isNote } from "../model/FileDoc";
+import { normalizeVaultPath } from "./pathSafety";
 
 export class VaultWriter {
   constructor(
@@ -1211,35 +1358,43 @@ export class VaultWriter {
   async apply(doc: FileDoc): Promise<void> {
     if (!isNote(doc.path)) return;
 
+    // Replicated docs are untrusted: reject anything that could escape the vault
+    // or write into config/dot-folders. Drop-and-log; never write.
+    const safePath = normalizeVaultPath(doc.path);
+    if (safePath === null) {
+      console.warn(`Obsyncian: dropped doc with unsafe path: ${JSON.stringify(doc.path)}`);
+      return;
+    }
+
     if (doc.deleted) {
-      if (await this.adapter.exists(doc.path)) {
-        this.suppressor.suppress(doc.path);
-        await this.adapter.delete(doc.path);
+      if (await this.adapter.exists(safePath)) {
+        this.suppressor.suppress(safePath);
+        await this.adapter.delete(safePath);
       }
       return;
     }
 
-    if (await this.adapter.exists(doc.path)) {
-      const current = await this.adapter.read(doc.path);
+    if (await this.adapter.exists(safePath)) {
+      const current = await this.adapter.read(safePath);
       if (current === doc.content) return;
     }
 
-    this.suppressor.suppress(doc.path);
-    await this.adapter.write(doc.path, doc.content);
+    this.suppressor.suppress(safePath);
+    await this.adapter.write(safePath, doc.content);
   }
 }
 ```
 
-- [ ] **Step 4: Run test to verify it passes**
+- [ ] **Step 8: Run test to verify it passes**
 
 Run: `npx vitest run tests/vault/VaultWriter.test.ts`
-Expected: PASS (5 tests).
+Expected: PASS (7 tests).
 
-- [ ] **Step 5: Commit**
+- [ ] **Step 9: Commit**
 
 ```bash
-git add src/vault/VaultWriter.ts tests/vault/VaultWriter.test.ts
-git commit -m "feat: add VaultWriter (DB changes to vault)"
+git add src/vault/pathSafety.ts src/vault/VaultWriter.ts tests/vault/pathSafety.test.ts tests/vault/VaultWriter.test.ts
+git commit -m "feat: add path-safety guard + VaultWriter (confine writes to vault)"
 ```
 
 ---
@@ -1567,6 +1722,22 @@ export class ObsyncianSettingTab extends PluginSettingTab {
     containerEl.empty();
     containerEl.createEl("h2", { text: "Obsyncian" });
 
+    // Security notice: the sync credential is stored unencrypted in this plugin's
+    // data.json (inside the vault). Warn the user so they don't sync it around.
+    const warn = containerEl.createEl("div", { cls: "obsyncian-warning" });
+    warn.createEl("strong", { text: "Security: " });
+    warn.appendText(
+      "Your sync username/password are stored unencrypted in this plugin's " +
+        "data.json inside the vault. Exclude .obsidian/plugins/obsyncian/data.json " +
+        "from any external sync (git, Dropbox, iCloud). If a credential leaks, " +
+        "rotate it on your Obsyncian server."
+    );
+    warn.style.border = "1px solid var(--background-modifier-border)";
+    warn.style.borderRadius = "6px";
+    warn.style.padding = "8px 10px";
+    warn.style.marginBottom = "12px";
+    warn.style.fontSize = "var(--font-ui-smaller)";
+
     new Setting(containerEl)
       .setName("Server URL")
       .setDesc("Your Obsyncian server, e.g. https://sync.example.com")
@@ -1632,15 +1803,37 @@ export class ObsyncianSettingTab extends PluginSettingTab {
 }
 ```
 
-- [ ] **Step 8: Verify compile + tests**
+- [ ] **Step 8: Add a Security section to `README.md`**
+
+Create or append `README.md` with a Security section documenting the credential
+storage (same message as the settings warning), so the risk is discoverable
+outside the app:
+
+```markdown
+## Security
+
+- **Sync credentials are stored unencrypted** in this plugin's
+  `data.json` (`.obsidian/plugins/obsyncian/data.json`, inside your vault).
+  **Exclude that file from any external sync** (git, Dropbox, iCloud, other sync
+  plugins) so your credential does not travel with your notes. Credentials are
+  per-vault and revocable/rotatable on your Obsyncian server — if one leaks,
+  rotate it there.
+- **No end-to-end encryption yet (v0.1).** Notes are stored in plaintext on the
+  server; use only a server you trust until the encryption milestone lands.
+- **Replicated documents are treated as untrusted:** the plugin validates every
+  incoming file path and only ever writes inside your vault (no path traversal,
+  no writes to `.obsidian/` or `.trash/`).
+```
+
+- [ ] **Step 9: Verify compile + tests**
 
 Run: `npx tsc -noEmit -skipLibCheck && npm test`
 Expected: no type errors; all tests pass.
 
-- [ ] **Step 9: Commit**
+- [ ] **Step 10: Commit**
 
 ```bash
-git add src/settings.ts src/db/obsidianFetch.ts src/db/createPouch.ts src/SettingsTab.ts tests/settings.test.ts
+git add src/settings.ts src/db/obsidianFetch.ts src/db/createPouch.ts src/SettingsTab.ts tests/settings.test.ts README.md
 git commit -m "feat: add server-oriented settings, requestUrl fetch, and pouch factory"
 ```
 
