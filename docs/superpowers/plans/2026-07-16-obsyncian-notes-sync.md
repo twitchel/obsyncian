@@ -45,6 +45,14 @@
   documentation (settings warning + README) and the credential being per-vault and
   revocable/rotatable server-side. Do NOT log the credential or the full endpoint;
   scrub error strings before surfacing them.
+- **`make` is the task/CI interface.** All repeatable actions — lint, type-check,
+  unit tests, integration tests, build, security scan — are exposed as `make`
+  targets (defined in Task 1). CI invokes **only** `make` targets, and validation
+  during development uses them too: after each task run the relevant target
+  (`make check` = lint + typecheck + test + build) rather than raw `npx`/`npm`
+  commands. Running bare `make` (or `make help`) lists the available targets. The
+  fine-grained red→green TDD loop still runs a single test file with
+  `npx vitest run <file>`; the broader "am I still green" gate is `make`.
 
 ---
 
@@ -58,12 +66,16 @@
 - Create: `esbuild.config.mjs`
 - Create: `vitest.config.ts`
 - Create: `docker-compose.yml`
+- Create: `Makefile`
+- Create: `eslint.config.mjs`
+- Create: `.trivyignore`
 - Create: `src/main.ts` (placeholder plugin)
 - Create: `tests/smoke.test.ts`
 - Modify: `.gitignore` (already exists; confirm entries)
 
 **Interfaces:**
-- Produces: a buildable, testable project. `npm run build` emits `main.js`; `npm test` runs vitest.
+- Produces: a buildable, testable project fronted by a `Makefile` whose targets are
+  the task/CI interface — `make install|lint|typecheck|test|test-integration|build|security|check|ci`, with bare `make`/`make help` listing them. The underlying tools stay in `package.json` scripts; `make` wraps them so CI and local validation share one entry point.
 
 - [ ] **Step 1: Create `package.json`**
 
@@ -76,6 +88,8 @@
   "scripts": {
     "dev": "node esbuild.config.mjs",
     "build": "tsc -noEmit -skipLibCheck && node esbuild.config.mjs production",
+    "lint": "eslint src tests",
+    "typecheck": "tsc -noEmit -skipLibCheck",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:integration": "vitest run --config vitest.integration.config.ts"
@@ -84,14 +98,17 @@
   "author": "Daniel Jones",
   "license": "MIT",
   "devDependencies": {
+    "@eslint/js": "^9.9.0",
     "@types/node": "^20.11.0",
     "@types/pouchdb-core": "^7.0.15",
     "builtin-modules": "^3.3.0",
     "esbuild": "^0.21.5",
+    "eslint": "^9.9.0",
     "obsidian": "^1.5.7",
     "pouchdb-adapter-memory": "^9.0.0",
     "tslib": "^2.6.2",
     "typescript": "^5.4.5",
+    "typescript-eslint": "^8.0.0",
     "vitest": "^2.0.0"
   },
   "dependencies": {
@@ -217,7 +234,87 @@ volumes:
   couchdata:
 ```
 
-- [ ] **Step 8: Create placeholder `src/main.ts`**
+- [ ] **Step 8: Create `Makefile` (the task/CI interface)**
+
+The default goal is `help`, so bare `make` lists the targets. Each target wraps a
+`package.json` script (single source of truth) except `security`, which calls the
+Trivy CLI. `check` is the fast local/CI gate; `ci` adds the security scan.
+
+```makefile
+# Obsyncian task runner. CI invokes ONLY these targets; use them locally too.
+.DEFAULT_GOAL := help
+.PHONY: help install lint typecheck test test-integration build security check ci
+
+help: ## List available targets
+	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
+		| sort \
+		| awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
+
+install: ## Install dependencies (CI-reproducible)
+	npm ci
+
+lint: ## Lint src and tests with ESLint
+	npm run lint
+
+typecheck: ## Type-check with tsc (no emit)
+	npm run typecheck
+
+test: ## Run unit tests (network-free)
+	npm test
+
+test-integration: ## Run integration tests (needs docker CouchDB / COUCH_URL)
+	npm run test:integration
+
+build: ## Produce the production bundle (main.js)
+	npm run build
+
+security: ## Trivy filesystem scan (dependency vulns + secrets)
+	trivy fs --scanners vuln,secret --severity CRITICAL,HIGH \
+		--ignore-unfixed --exit-code 1 --ignorefile .trivyignore .
+
+check: lint typecheck test build ## Fast local/CI gate (no docker, no external tools)
+
+ci: check security ## Full pipeline gate (mirrors CI)
+```
+
+> Makefile recipes must be indented with **tabs**, not spaces.
+
+- [ ] **Step 9: Create `eslint.config.mjs` (flat config)**
+
+```js
+// eslint.config.mjs
+import js from "@eslint/js";
+import tseslint from "typescript-eslint";
+
+export default tseslint.config(
+  { ignores: ["main.js", "node_modules/", "**/*.d.ts"] },
+  js.configs.recommended,
+  ...tseslint.configs.recommended,
+  {
+    languageOptions: {
+      globals: { Buffer: "readonly", console: "readonly", process: "readonly" },
+    },
+    rules: {
+      // Casts against loose PouchDB/Obsidian typings are pragmatic, not bugs.
+      "@typescript-eslint/no-explicit-any": "warn",
+      "@typescript-eslint/no-unused-vars": ["warn", { argsIgnorePattern: "^_" }],
+    },
+  }
+);
+```
+
+- [ ] **Step 10: Create `.trivyignore`**
+
+```
+# Trivy suppressions: one CVE id (or secret finding id) per line with a reason.
+# Keep this list short and reviewed.
+#
+# The docker-compose.yml CouchDB password ("password") is an integration-test-only
+# credential for a service that is never exposed publicly; it is not a real secret.
+# Add specific finding ids here if the secret scanner flags it.
+```
+
+- [ ] **Step 11: Create placeholder `src/main.ts`**
 
 ```ts
 import { Plugin } from "obsidian";
@@ -233,7 +330,7 @@ export default class ObsyncianPlugin extends Plugin {
 }
 ```
 
-- [ ] **Step 9: Create `tests/smoke.test.ts`**
+- [ ] **Step 12: Create `tests/smoke.test.ts`**
 
 ```ts
 import { describe, it, expect } from "vitest";
@@ -245,7 +342,7 @@ describe("smoke", () => {
 });
 ```
 
-- [ ] **Step 10: Confirm `.gitignore` contents**
+- [ ] **Step 13: Confirm `.gitignore` contents**
 
 Ensure `.gitignore` contains at least:
 
@@ -257,17 +354,20 @@ data.json
 .DS_Store
 ```
 
-- [ ] **Step 11: Install and verify build + test**
+- [ ] **Step 14: Bootstrap deps and verify via `make`**
 
-Run:
+First install generates `package-lock.json` (needed by `make install`/CI's
+`npm ci`); commit it. Then validate through the make interface:
 ```bash
-npm install
-npm test
-npm run build
+npm install          # bootstrap: creates package-lock.json
+make                 # prints the target list (default help goal)
+make check           # lint + typecheck + test + build
 ```
-Expected: `npm test` prints the smoke test passing; `npm run build` completes with no type errors and produces `main.js`.
+Expected: `make` prints the available targets; `make check` runs ESLint (no
+errors; warnings allowed), type-checks cleanly, passes the smoke test, and
+produces `main.js`.
 
-- [ ] **Step 12: Verify docker CouchDB comes up**
+- [ ] **Step 15: Verify docker CouchDB comes up**
 
 Run:
 ```bash
@@ -277,11 +377,11 @@ docker compose down
 ```
 Expected: prints `COUCHDB OK`.
 
-- [ ] **Step 13: Commit**
+- [ ] **Step 16: Commit**
 
 ```bash
 git add -A
-git commit -m "chore: scaffold obsyncian plugin (build, test, docker)"
+git commit -m "chore: scaffold obsyncian plugin (make, lint, build, test, docker)"
 ```
 
 ---
@@ -995,7 +1095,7 @@ export class ObsidianVaultAdapter implements VaultAdapter {
 
 - [ ] **Step 7: Verify it compiles**
 
-Run: `npx tsc -noEmit -skipLibCheck`
+Run: `make typecheck`
 Expected: no errors.
 
 - [ ] **Step 8: Commit**
@@ -1548,7 +1648,7 @@ Expected: PASS (4 tests).
 
 - [ ] **Step 5: Run the full suite**
 
-Run: `npm test`
+Run: `make test`
 Expected: all tests across all files PASS.
 
 - [ ] **Step 6: Commit**
@@ -2008,10 +2108,11 @@ outside the app:
   no writes to `.obsidian/` or `.trash/`).
 ```
 
-- [ ] **Step 13: Verify compile + tests**
+- [ ] **Step 13: Verify via `make check`**
 
-Run: `npx tsc -noEmit -skipLibCheck && npm test`
-Expected: no type errors; all tests pass.
+Run: `make check`
+Expected: ESLint reports no errors (warnings allowed), no type errors, all tests
+pass, and the bundle builds.
 
 - [ ] **Step 14: Commit**
 
@@ -2117,7 +2218,7 @@ This is the **only** code that opens a direct CouchDB connection. It injects a
 direct-http PouchDB into the real `Replicator`/`LocalDatabase` and proves the sync
 engine replicates correctly against real CouchDB — without a gateway (the gateway
 is validated in `obsyncian-server`'s own tests). It is opt-in: it runs only via
-`npm run test:integration` and needs `docker compose up`.
+`make test-integration` and needs `docker compose up`.
 
 **Files:**
 - Create: `vitest.integration.config.ts`
@@ -2253,9 +2354,9 @@ describe("integration: replication through CouchDB", () => {
 Run:
 ```bash
 docker compose up -d
-npm run test:integration
+make test-integration
 ```
-Expected: both integration tests PASS. (Default `npm test` still excludes these.)
+Expected: both integration tests PASS. (Default `make test` still excludes these.)
 
 - [ ] **Step 5: Tear down**
 
@@ -2402,15 +2503,16 @@ export default class ObsyncianPlugin extends Plugin {
 
 - [ ] **Step 2: Type-check and build**
 
-Run: `npx tsc -noEmit -skipLibCheck && npm run build`
-Expected: no type errors; `main.js` produced.
+Run: `make build`
+Expected: no type errors; `main.js` produced. (The `build` npm script type-checks
+before bundling.)
 
 Note: if `this.app.appId` triggers a type error, replace it with `(this.app as unknown as { appId?: string }).appId` — `appId` exists at runtime but may be absent from the typings.
 
-- [ ] **Step 3: Run the full test suite**
+- [ ] **Step 3: Run the full local gate**
 
-Run: `npm test`
-Expected: all tests pass.
+Run: `make check`
+Expected: lint (no errors), type-check, all tests, and build all pass.
 
 - [ ] **Step 4: Manual E2E — set up obsyncian-server + two test vaults**
 
@@ -2480,6 +2582,136 @@ Expected: (1) and (2) behave as described; (3) is observed and written down.
 git add src/main.ts
 git commit -m "feat: wire obsyncian plugin end-to-end (notes-only v0.1)"
 ```
+
+---
+
+### Task 14: CI (GitHub Actions calling `make`)
+
+Continuous integration on every pull request and every push to `main`. Each job
+invokes **only `make` targets** (the same ones used for local validation) — the
+GitHub Actions in each job just provision tools (Node, Trivy) and the actual work
+is a `make` call. The Makefile, ESLint config, and `.trivyignore` already exist
+from Task 1. This task is **infrastructure, not red/green TDD** (like the scaffold):
+it is verified by the workflow running green on a PR.
+
+**Files:**
+- Create: `.github/workflows/ci.yml`
+
+**Interfaces:**
+- Consumes: the Task 1 `make` targets (`install`, `lint`, `typecheck`, `test`,
+  `test-integration`, `build`, `security`) and the committed `package-lock.json`
+  (for `make install` = `npm ci`).
+
+- [ ] **Step 1: Create `.github/workflows/ci.yml`**
+
+```yaml
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: make install
+      - run: make lint
+      - run: make typecheck
+
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: make install
+      - run: make test
+
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: make install
+      - run: make build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: obsyncian-plugin
+          path: |
+            main.js
+            manifest.json
+            versions.json
+
+  integration:
+    runs-on: ubuntu-latest
+    services:
+      couchdb:
+        image: couchdb:3.3
+        env:
+          COUCHDB_USER: admin
+          COUCHDB_PASSWORD: password
+        ports:
+          - 5984:5984
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: make install
+      - name: Wait for CouchDB to be ready
+        run: |
+          for i in $(seq 1 30); do
+            if curl -sf http://admin:password@localhost:5984/ >/dev/null; then
+              echo "CouchDB ready"; exit 0
+            fi
+            sleep 2
+          done
+          echo "CouchDB did not become ready"; exit 1
+      - run: make test-integration
+        env:
+          COUCH_URL: http://admin:password@localhost:5984
+
+  security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Provision the Trivy CLI; the scan itself is `make security`.
+      # Pin to a released tag; bump periodically.
+      - uses: aquasecurity/setup-trivy@v0.2.0
+      - run: make security
+```
+
+- [ ] **Step 2: Validate the workflow (optional but recommended)**
+
+If `actionlint` is available, run `actionlint .github/workflows/ci.yml` to catch
+YAML/schema mistakes. Otherwise confirm `make check` and `make security` succeed
+locally (given Trivy installed) — those are exactly what CI runs.
+
+- [ ] **Step 3: Commit and verify CI on a PR**
+
+```bash
+git add .github/workflows/ci.yml
+git commit -m "ci: add GitHub Actions pipeline invoking make targets"
+```
+
+Push a branch and open a PR; confirm all jobs (`lint`, `test`, `build`,
+`integration`, `security`) run and pass. Merging to `main` re-runs them on push.
 
 ---
 
