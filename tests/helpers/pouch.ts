@@ -1,9 +1,5 @@
 // tests/helpers/pouch.ts
-import PouchDB from "pouchdb-core";
-import memory from "pouchdb-adapter-memory";
-import replication from "pouchdb-replication";
-
-PouchDB.plugin(memory).plugin(replication);
+import { PouchDB } from "./pouchdb";
 
 let counter = 0;
 
