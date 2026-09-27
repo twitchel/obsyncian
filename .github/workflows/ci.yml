@@ -1,0 +1,90 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: make install
+      - run: make lint
+      - run: make typecheck
+
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: make install
+      - run: make test
+
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: make install
+      - run: make build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: obsyncian-plugin
+          path: |
+            main.js
+            manifest.json
+            versions.json
+
+  integration:
+    runs-on: ubuntu-latest
+    services:
+      couchdb:
+        image: couchdb:3.3
+        env:
+          COUCHDB_USER: admin
+          COUCHDB_PASSWORD: password
+        ports:
+          - 5984:5984
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: make install
+      - name: Wait for CouchDB to be ready
+        run: |
+          for i in $(seq 1 30); do
+            if curl -sf http://admin:password@localhost:5984/ >/dev/null; then
+              echo "CouchDB ready"; exit 0
+            fi
+            sleep 2
+          done
+          echo "CouchDB did not become ready"; exit 1
+      - run: make test-integration
+        env:
+          COUCH_URL: http://admin:password@localhost:5984
+
+  security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Provision the Trivy CLI; the scan itself is `make security`.
+      # Pin to a released tag; bump periodically.
+      - uses: aquasecurity/setup-trivy@v0.2.0
+      - run: make security
