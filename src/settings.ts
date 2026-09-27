@@ -14,9 +14,24 @@ export const DEFAULT_SETTINGS: ObsyncianSettings = {
 };
 
 // The remote replication endpoint is the obsyncian-server gateway, never CouchDB.
+// Any userinfo in the configured URL is dropped: it would otherwise become part
+// of the PouchDB database name and could be echoed back in an error Notice,
+// which the spec forbids. Credentials travel only via the injected auth header.
 export function remoteUrlFor(settings: ObsyncianSettings): string {
-  const base = settings.serverUrl.replace(/\/+$/, "");
+  const base = stripUserinfo(settings.serverUrl).replace(/\/+$/, "");
   return `${base}/db/${settings.vaultId}`;
+}
+
+function stripUserinfo(serverUrl: string): string {
+  try {
+    const u = new URL(serverUrl);
+    if (!u.username && !u.password) return serverUrl;
+    u.username = "";
+    u.password = "";
+    return u.toString();
+  } catch {
+    return serverUrl;
+  }
 }
 
 // True when the server URL would send HTTP Basic over cleartext to a non-loopback

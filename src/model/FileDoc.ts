@@ -17,6 +17,14 @@ export function isNote(path: string): boolean {
   return path.toLowerCase().endsWith(".md");
 }
 
+// CouchDB reserves document ids beginning with "_", and v0.1 uses the vault path
+// verbatim as the id, so a note under a folder like `_templates/` cannot be
+// stored. Callers must skip these rather than let PouchDB raise bad_request 400.
+// Lifting the restriction needs an id encoding, which is a v0.2 data-model change.
+export function isReservedDocId(path: string): boolean {
+  return path.startsWith("_");
+}
+
 export function makeNoteDoc(
   path: string,
   content: string,

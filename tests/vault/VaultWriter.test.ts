@@ -61,6 +61,52 @@ describe("VaultWriter", () => {
     }
   });
 
+  // Review finding 3 (Important): a non-canonical path normalised to a different
+  // string, so VaultWriter wrote to "a.md" while the Reconciler compared the raw
+  // "./a.md" — the mtime guard was skipped and stale content clobbered newer local
+  // content. Canonical-only is the invariant that makes those comparisons sound.
+  it("drops docs whose path is not already canonical", async () => {
+    const adapter = new FakeVaultAdapter();
+    const suppressor = new ChangeSuppressor();
+    const writer = new VaultWriter(adapter, suppressor);
+    await adapter.write("a.md", "newer local content");
+    await writer.apply({
+      _id: "./a.md", type: "note", path: "./a.md",
+      content: "stale remote content", mtime: 1, ctime: 1, size: 1,
+    });
+    expect(await adapter.read("a.md")).toBe("newer local content");
+    expect(suppressor.consume("a.md")).toBe(false);
+  });
+
+  // Review finding 3, second vector: _id and path disagreeing lets a decoy doc
+  // persistently overwrite a different note than the one the watcher updates.
+  it("drops docs whose _id disagrees with their path", async () => {
+    const adapter = new FakeVaultAdapter();
+    const writer = new VaultWriter(adapter, new ChangeSuppressor());
+    await adapter.write("Journal/2026.md", "my journal");
+    await writer.apply({
+      _id: "decoy.md", type: "note", path: "Journal/2026.md",
+      content: "overwritten", mtime: 99, ctime: 1, size: 1,
+    });
+    expect(await adapter.read("Journal/2026.md")).toBe("my journal");
+  });
+
+  // Review finding 6 (Important): suppression was armed before the write, so a
+  // failed write left it armed forever and silently swallowed the user's next
+  // real edit to that path.
+  it("releases the suppression when the vault write fails", async () => {
+    const adapter = new FakeVaultAdapter();
+    const suppressor = new ChangeSuppressor();
+    const writer = new VaultWriter(adapter, suppressor);
+    adapter.write = async () => {
+      throw new Error("disk full");
+    };
+    await expect(
+      writer.apply(makeNoteDoc("a.md", "hello", { mtime: 1, ctime: 1 }))
+    ).rejects.toThrow("disk full");
+    expect(suppressor.consume("a.md")).toBe(false);
+  });
+
   it("does not delete a vault file when a deleted doc has an unsafe path", async () => {
     const adapter = new FakeVaultAdapter();
     const writer = new VaultWriter(adapter, new ChangeSuppressor());

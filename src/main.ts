@@ -37,29 +37,28 @@ export default class ObsyncianPlugin extends Plugin {
     this.watcher = new VaultWatcher(this.localDb, adapter, suppressor);
     this.writer = new VaultWriter(adapter, suppressor);
 
-    // Vault -> DB
+    // Vault -> DB. Every handler is fire-and-forget, so each one reports its own
+    // failure: without this a rejected write is an unhandled rejection in the
+    // console while the status bar still claims the vault is synced.
     this.registerEvent(
       this.app.vault.on("create", (f) => {
-        if (f instanceof TFile) void this.watcher.onCreateOrModify(f.path);
+        if (f instanceof TFile) this.track(this.watcher.onCreateOrModify(f.path));
       })
     );
     this.registerEvent(
       this.app.vault.on("modify", (f) => {
-        if (f instanceof TFile) void this.watcher.onCreateOrModify(f.path);
+        if (f instanceof TFile) this.track(this.watcher.onCreateOrModify(f.path));
       })
     );
+    // No TFile guard: a folder delete arrives as one event and the watcher fans
+    // it out to the notes beneath it.
     this.registerEvent(
-      this.app.vault.on("delete", (f) => void this.watcher.onDelete(f.path))
+      this.app.vault.on("delete", (f) => this.track(this.watcher.onDelete(f.path)))
     );
     this.registerEvent(
-      this.app.vault.on("rename", (f, oldPath) => {
-        if (f instanceof TFile) void this.watcher.onRename(oldPath, f.path);
-      })
-    );
-
-    // DB -> Vault
-    this.unsubscribers.push(
-      this.localDb.onChange((doc) => void this.writer.apply(doc))
+      this.app.vault.on("rename", (f, oldPath) =>
+        this.track(this.watcher.onRename(oldPath, f.path))
+      )
     );
 
     this.addCommand({
@@ -68,10 +67,21 @@ export default class ObsyncianPlugin extends Plugin {
       callback: () => this.restartSync(),
     });
 
-    // Reconcile once the workspace is ready, then start replication.
+    // Reconcile once the workspace is ready, THEN enable live DB->vault writes,
+    // then start replication. The spec requires reconciliation to complete
+    // before live writes: subscribing earlier races the reconciler and lets
+    // feed-driven writes arm the suppressor, which would silently swallow the
+    // reconciler's own push for that path.
     this.app.workspace.onLayoutReady(async () => {
       const reconciler = new Reconciler(this.localDb, adapter, this.watcher, this.writer);
       await reconciler.run();
+
+      this.unsubscribers.push(
+        this.localDb.onChange((doc) => {
+          void this.writer.apply(doc).catch((e) => this.reportFailure(e));
+        })
+      );
+
       this.startSync(localPouch);
     });
   }
@@ -80,6 +90,18 @@ export default class ObsyncianPlugin extends Plugin {
     this.stopSync();
     for (const u of this.unsubscribers) u();
     this.unsubscribers = [];
+  }
+
+  // Surface a background failure instead of letting it vanish into an unhandled
+  // rejection while the status bar still reads "Synced".
+  private track(p: Promise<void>): void {
+    void p.catch((e) => this.reportFailure(e));
+  }
+
+  private reportFailure(e: unknown): void {
+    // PouchDB/vault errors carry no credential, but never interpolate settings.
+    console.error("Obsyncian: sync operation failed", e);
+    this.statusBar.update("error");
   }
 
   // `appId` exists at runtime but is absent from the published typings.

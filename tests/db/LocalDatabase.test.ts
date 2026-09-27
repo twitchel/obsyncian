@@ -44,6 +44,20 @@ describe("LocalDatabase", () => {
     expect(all.map((d) => d._id).sort()).toEqual(["a.md", "b.md"]);
   });
 
+  // Review finding 5 (Important): putFile read the _rev then put with no retry,
+  // so two overlapping writes to one note (Obsidian bursts create+modify, and the
+  // reconciler can overlap live events) threw 409 and silently lost an edit.
+  it("survives concurrent writes to the same note", async () => {
+    const db = new LocalDatabase(createMemoryPouch());
+    await db.putFile(makeNoteDoc("a.md", "base", { mtime: 1, ctime: 1 }));
+    await Promise.all([
+      db.putFile(makeNoteDoc("a.md", "one", { mtime: 2, ctime: 1 })),
+      db.putFile(makeNoteDoc("a.md", "two", { mtime: 3, ctime: 1 })),
+    ]);
+    const got = await db.getFile("a.md");
+    expect(["one", "two"]).toContain(got?.content);
+  });
+
   it("onChange fires for note doc writes", async () => {
     const db = new LocalDatabase(createMemoryPouch());
     const seen: string[] = [];

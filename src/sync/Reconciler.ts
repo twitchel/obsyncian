@@ -22,13 +22,23 @@ export class Reconciler {
     for (const path of notePaths) {
       const stat = await this.adapter.stat(path);
       const doc = dbById.get(path);
-      if (!doc || doc.deleted || stat.mtime > doc.mtime) {
+      // Newer-on-disk wins, tombstones included: a file that post-dates a
+      // tombstone was restored or recreated after the delete, so it is pushed
+      // back. A file older than the tombstone means the delete came later and
+      // is applied to the vault by the second loop.
+      if (!doc || stat.mtime > doc.mtime) {
         await this.watcher.onCreateOrModify(path);
       }
     }
 
     // DB -> Vault: apply deletions, DB-only notes, and DB-newer notes.
-    for (const doc of dbDocs) {
+    // Loop 1 may have resurrected tombstoned docs (a file restored on disk while
+    // the plugin was not running), so re-read each doc instead of trusting the
+    // snapshot — acting on a stale tombstone here would delete that live file.
+    for (const stale of dbDocs) {
+      const doc = await this.db.getFile(stale._id);
+      if (!doc) continue;
+
       if (doc.deleted) {
         await this.writer.apply(doc);
         continue;

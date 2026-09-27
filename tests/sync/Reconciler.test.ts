@@ -53,4 +53,27 @@ describe("Reconciler", () => {
     await reconciler.run();
     expect(await adapter.exists("a.md")).toBe(false);
   });
+
+  // Review finding 1 (Critical): the DB->vault loop iterated a snapshot taken
+  // before the vault->DB loop resurrected tombstoned docs, so it deleted a file
+  // that exists on disk and is newer than the tombstone.
+  it("does not delete a restored file that is newer than a DB tombstone", async () => {
+    const { db, adapter, reconciler } = setup();
+    await db.putFile(makeNoteDoc("a.md", "old", { mtime: 1, ctime: 1 }));
+    await db.deleteFile("a.md");
+
+    // User restores the note on disk, after the delete, while the plugin was
+    // not running. deleteFile stamps the tombstone with Date.now(), so the
+    // restore clock has to sit after it to mean "restored later".
+    const tombstone = await db.getFile("a.md");
+    adapter.now = (tombstone?.mtime ?? 0) + 1000;
+    await adapter.write("a.md", "restored by user");
+
+    await reconciler.run();
+
+    expect(await adapter.exists("a.md")).toBe(true);
+    expect(await adapter.read("a.md")).toBe("restored by user");
+    expect((await db.getFile("a.md"))?.deleted).toBeFalsy();
+    expect((await db.getFile("a.md"))?.content).toBe("restored by user");
+  });
 });

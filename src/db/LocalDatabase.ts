@@ -2,16 +2,31 @@
 import type PouchDB from "pouchdb-core";
 import { FileDoc } from "../model/FileDoc";
 
+// Bounded so a genuinely stuck document surfaces its error instead of spinning.
+const PUT_CONFLICT_RETRIES = 5;
+
 export class LocalDatabase {
   private changesFeed: PouchDB.Core.Changes<FileDoc> | null = null;
 
   constructor(private db: PouchDB.Database) {}
 
+  // Read-rev-then-put races whenever two writes for one note overlap (Obsidian
+  // emits create+modify bursts, and startup reconciliation can run alongside
+  // live events). Losing that race must not drop the edit, so re-read the
+  // winning revision and try again rather than surfacing a 409.
   async putFile(doc: FileDoc): Promise<FileDoc> {
-    const existing = await this.getFile(doc._id);
-    const toPut: FileDoc = existing ? { ...doc, _rev: existing._rev } : { ...doc };
-    const res = await this.db.put(toPut as PouchDB.Core.PutDocument<FileDoc>);
-    return { ...toPut, _rev: res.rev };
+    for (let attempt = 0; ; attempt++) {
+      const existing = await this.getFile(doc._id);
+      const toPut: FileDoc = existing ? { ...doc, _rev: existing._rev } : { ...doc };
+      try {
+        const res = await this.db.put(toPut as PouchDB.Core.PutDocument<FileDoc>);
+        return { ...toPut, _rev: res.rev };
+      } catch (e) {
+        if ((e as PouchDB.Core.Error).status !== 409 || attempt >= PUT_CONFLICT_RETRIES) {
+          throw e;
+        }
+      }
+    }
   }
 
   async getFile(id: string): Promise<FileDoc | null> {

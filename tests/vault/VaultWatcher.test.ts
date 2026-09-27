@@ -45,6 +45,52 @@ describe("VaultWatcher", () => {
     expect((await db.getFile("a.md"))?.deleted).toBe(true);
   });
 
+  // Review finding 4 (Important): CouchDB reserves _-prefixed document ids, so a
+  // note under _templates/ threw bad_request 400 out of a bare `void` call — an
+  // unhandled rejection and a note that silently never synced.
+  it("skips notes whose path would form a reserved document id", async () => {
+    const { db, adapter, watcher } = setup();
+    await adapter.write("_templates/daily.md", "template body");
+    await expect(watcher.onCreateOrModify("_templates/daily.md")).resolves.toBeUndefined();
+    expect(await db.getFile("_templates/daily.md")).toBeNull();
+  });
+
+  // Review finding 7 (Important): Obsidian fires one event for a folder, not one
+  // per child, so folder deletes were ignored entirely and the Reconciler
+  // recreated the whole folder at next startup.
+  it("onDelete soft-deletes every note under a deleted folder", async () => {
+    const { db, adapter, watcher } = setup();
+    await adapter.write("Folder/a.md", "one");
+    await adapter.write("Folder/sub/b.md", "two");
+    await adapter.write("Other/c.md", "three");
+    await watcher.onCreateOrModify("Folder/a.md");
+    await watcher.onCreateOrModify("Folder/sub/b.md");
+    await watcher.onCreateOrModify("Other/c.md");
+
+    await adapter.delete("Folder/a.md");
+    await adapter.delete("Folder/sub/b.md");
+    await watcher.onDelete("Folder");
+
+    expect((await db.getFile("Folder/a.md"))?.deleted).toBe(true);
+    expect((await db.getFile("Folder/sub/b.md"))?.deleted).toBe(true);
+    expect((await db.getFile("Other/c.md"))?.deleted).toBeFalsy();
+  });
+
+  // Review finding 7, rename vector: leaving the old docs live while adding new
+  // ones produced the same note duplicated at both paths.
+  it("onRename moves every note under a renamed folder", async () => {
+    const { db, adapter, watcher } = setup();
+    await adapter.write("Old/a.md", "one");
+    await watcher.onCreateOrModify("Old/a.md");
+
+    await adapter.delete("Old/a.md");
+    await adapter.write("New/a.md", "one");
+    await watcher.onRename("Old", "New");
+
+    expect((await db.getFile("Old/a.md"))?.deleted).toBe(true);
+    expect((await db.getFile("New/a.md"))?.content).toBe("one");
+  });
+
   it("onRename deletes old doc and creates new", async () => {
     const { db, adapter, watcher } = setup();
     await adapter.write("a.md", "hello");
