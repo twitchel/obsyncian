@@ -26,6 +26,19 @@ describe("settings", () => {
   // (plausible for anyone coming from raw CouchDB URLs) was embedded verbatim in
   // the PouchDB database name and could be echoed back through error Notices.
   // The spec requires errors scrubbed so they never echo the credential.
+  // Defence in depth behind settingsError: even an unvalidated id must not be
+  // able to climb out of the /db/ path.
+  it("keeps the vault id inside the /db/ path even if it contains separators", () => {
+    expect(
+      remoteUrlFor({
+        serverUrl: "https://h.example.com",
+        vaultId: "../_all_dbs",
+        syncUsername: "",
+        syncPassword: "",
+      })
+    ).toBe("https://h.example.com/db/..%2F_all_dbs");
+  });
+
   it("strips userinfo from the server URL so it cannot be echoed back", () => {
     expect(
       remoteUrlFor({
@@ -53,6 +66,19 @@ describe("settingsError", () => {
     expect(settingsError({ ...base, serverUrl: "sync.example.com" })).toMatch(/http/i);
     expect(settingsError({ ...base, serverUrl: "ftp://h.example.com" })).toMatch(/http/i);
     expect(settingsError({ ...base, serverUrl: "not a url" })).toMatch(/http/i);
+  });
+
+  // The vault id is concatenated into the gateway URL, so a traversal segment
+  // escapes the /db/ prefix entirely (".../db/../_all_dbs" -> ".../_all_dbs").
+  it("rejects a vault id that is not an opaque token", () => {
+    expect(settingsError({ ...base, vaultId: "../_all_dbs" })).toMatch(/vault id/i);
+    expect(settingsError({ ...base, vaultId: "a/b" })).toMatch(/vault id/i);
+    expect(settingsError({ ...base, vaultId: "v1?x=1" })).toMatch(/vault id/i);
+    expect(settingsError({ ...base, vaultId: "v1#f" })).toMatch(/vault id/i);
+  });
+
+  it("accepts ordinary opaque vault ids", () => {
+    expect(settingsError({ ...base, vaultId: "v-123_ABC" })).toBeNull();
   });
 
   it("reports missing server URL and vault id", () => {

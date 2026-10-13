@@ -54,22 +54,34 @@ describe("LocalDatabase", () => {
       db.putFile(makeNoteDoc("a.md", "one", { mtime: 2, ctime: 1 })),
       db.putFile(makeNoteDoc("a.md", "two", { mtime: 3, ctime: 1 })),
     ]);
-    const got = await db.getFile("a.md");
-    expect(["one", "two"]).toContain(got?.content);
+    // Serialised per document id, so the later call is the one that lands —
+    // deterministic rather than "whichever won the race".
+    expect((await db.getFile("a.md"))?.content).toBe("two");
   });
 
-  // Copilot review: retrying a lost 409 re-read the winner's rev and then wrote
-  // the loser's older payload over it, so the newer edit was still lost.
-  it("a conflict retry does not overwrite a newer document", async () => {
+  // A replicated document's mtime is attacker-controlled, so it must never gate
+  // a local write: a far-future mtime would otherwise silently discard every
+  // subsequent local edit to that note, forever.
+  it("a remote document's mtime cannot block local writes", async () => {
+    const db = new LocalDatabase(createMemoryPouch());
+    await db.putFile({
+      _id: "a.md", type: "note", path: "a.md", content: "hostile",
+      mtime: Number.MAX_SAFE_INTEGER, ctime: 1, size: 7,
+    });
+
+    await db.putFile(makeNoteDoc("a.md", "my edit", { mtime: Date.now(), ctime: 1 }));
+
+    expect((await db.getFile("a.md"))?.content).toBe("my edit");
+  });
+
+  it("serialises concurrent deletes and writes without conflicting", async () => {
     const db = new LocalDatabase(createMemoryPouch());
     await db.putFile(makeNoteDoc("a.md", "base", { mtime: 1, ctime: 1 }));
-    await db.putFile(makeNoteDoc("a.md", "newer", { mtime: 50, ctime: 1 }));
-
-    await db.putFile(makeNoteDoc("a.md", "older", { mtime: 2, ctime: 1 }));
-
-    const got = await db.getFile("a.md");
-    expect(got?.content).toBe("newer");
-    expect(got?.mtime).toBe(50);
+    await Promise.all([
+      db.putFile(makeNoteDoc("a.md", "edit", { mtime: 2, ctime: 1 })),
+      db.deleteFile("a.md"),
+    ]);
+    expect((await db.getFile("a.md"))?.deleted).toBe(true);
   });
 
   it("onChange fires for note doc writes", async () => {

@@ -19,8 +19,14 @@ export const DEFAULT_SETTINGS: ObsyncianSettings = {
 // which the spec forbids. Credentials travel only via the injected auth header.
 export function remoteUrlFor(settings: ObsyncianSettings): string {
   const base = stripUserinfo(settings.serverUrl).replace(/\/+$/, "");
-  return `${base}/db/${settings.vaultId}`;
+  // Encoded, not interpolated raw: a "/" or ".." in the id would otherwise
+  // climb out of the gateway path (".../db/../_all_dbs" -> ".../_all_dbs").
+  return `${base}/db/${encodeURIComponent(settings.vaultId)}`;
 }
+
+// Vault ids are opaque tokens issued by the server; anything outside this set
+// is either a typo or an attempt to reshape the gateway URL.
+const VAULT_ID_PATTERN = /^[A-Za-z0-9._~-]+$/;
 
 // Why a configuration error, not a silent fallback: PouchDB treats a name that
 // is not an absolute http(s) URL as a LOCAL database, so a bare host would make
@@ -28,6 +34,9 @@ export function remoteUrlFor(settings: ObsyncianSettings): string {
 export function settingsError(settings: ObsyncianSettings): string | null {
   if (!settings.serverUrl.trim()) return "Server URL is not set.";
   if (!settings.vaultId.trim()) return "Vault ID is not set.";
+  if (!VAULT_ID_PATTERN.test(settings.vaultId)) {
+    return "Vault ID must be the opaque id issued by your server (letters, digits, . _ ~ -).";
+  }
 
   let u: URL;
   try {
