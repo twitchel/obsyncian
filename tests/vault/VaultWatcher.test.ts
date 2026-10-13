@@ -41,7 +41,7 @@ describe("VaultWatcher", () => {
     const { db, adapter, watcher } = setup();
     await adapter.write("a.md", "hello");
     await watcher.onCreateOrModify("a.md");
-    await watcher.onDelete("a.md");
+    await watcher.onDelete("a.md", "file");
     expect((await db.getFile("a.md"))?.deleted).toBe(true);
   });
 
@@ -69,11 +69,24 @@ describe("VaultWatcher", () => {
 
     await adapter.delete("Folder/a.md");
     await adapter.delete("Folder/sub/b.md");
-    await watcher.onDelete("Folder");
+    await watcher.onDelete("Folder", "folder");
 
     expect((await db.getFile("Folder/a.md"))?.deleted).toBe(true);
     expect((await db.getFile("Folder/sub/b.md"))?.deleted).toBe(true);
     expect((await db.getFile("Other/c.md"))?.deleted).toBeFalsy();
+  });
+
+  // Copilot review: a folder may legitimately be named "Archive.md", so the
+  // suffix cannot decide file-vs-folder. The event's kind is the only truth.
+  it("treats a folder named like a note as a folder when told so", async () => {
+    const { db, adapter, watcher } = setup();
+    await adapter.write("Archive.md/a.md", "one");
+    await watcher.onCreateOrModify("Archive.md/a.md");
+
+    await adapter.delete("Archive.md/a.md");
+    await watcher.onDelete("Archive.md", "folder");
+
+    expect((await db.getFile("Archive.md/a.md"))?.deleted).toBe(true);
   });
 
   // Review finding 7, rename vector: leaving the old docs live while adding new
@@ -85,7 +98,7 @@ describe("VaultWatcher", () => {
 
     await adapter.delete("Old/a.md");
     await adapter.write("New/a.md", "one");
-    await watcher.onRename("Old", "New");
+    await watcher.onRename("Old", "New", "folder");
 
     expect((await db.getFile("Old/a.md"))?.deleted).toBe(true);
     expect((await db.getFile("New/a.md"))?.content).toBe("one");
@@ -97,7 +110,7 @@ describe("VaultWatcher", () => {
     await watcher.onCreateOrModify("a.md");
     await adapter.delete("a.md");
     await adapter.write("b.md", "hello");
-    await watcher.onRename("a.md", "b.md");
+    await watcher.onRename("a.md", "b.md", "file");
     expect((await db.getFile("a.md"))?.deleted).toBe(true);
     expect((await db.getFile("b.md"))?.content).toBe("hello");
   });

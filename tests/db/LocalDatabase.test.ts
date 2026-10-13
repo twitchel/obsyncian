@@ -58,6 +58,20 @@ describe("LocalDatabase", () => {
     expect(["one", "two"]).toContain(got?.content);
   });
 
+  // Copilot review: retrying a lost 409 re-read the winner's rev and then wrote
+  // the loser's older payload over it, so the newer edit was still lost.
+  it("a conflict retry does not overwrite a newer document", async () => {
+    const db = new LocalDatabase(createMemoryPouch());
+    await db.putFile(makeNoteDoc("a.md", "base", { mtime: 1, ctime: 1 }));
+    await db.putFile(makeNoteDoc("a.md", "newer", { mtime: 50, ctime: 1 }));
+
+    await db.putFile(makeNoteDoc("a.md", "older", { mtime: 2, ctime: 1 }));
+
+    const got = await db.getFile("a.md");
+    expect(got?.content).toBe("newer");
+    expect(got?.mtime).toBe(50);
+  });
+
   it("onChange fires for note doc writes", async () => {
     const db = new LocalDatabase(createMemoryPouch());
     const seen: string[] = [];

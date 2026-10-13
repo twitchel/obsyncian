@@ -5,21 +5,40 @@ import { FileDoc, isNote } from "../model/FileDoc";
 import { normalizeVaultPath } from "./pathSafety";
 
 export class VaultWriter {
+  // One in-flight operation per path. The changes feed delivers revisions of a
+  // note back-to-back, and unordered vault I/O can finish out of order and
+  // leave the older revision on disk.
+  private queues = new Map<string, Promise<void>>();
+
   constructor(
     private adapter: VaultAdapter,
     private suppressor: ChangeSuppressor
   ) {}
 
   async apply(doc: FileDoc): Promise<void> {
-    if (!isNote(doc.path)) return;
+    const key = typeof doc.path === "string" ? doc.path : "";
+    const prior = this.queues.get(key) ?? Promise.resolve();
+    // Chain off the prior op's settlement so one failure does not stall the path.
+    const next = prior.catch(() => undefined).then(() => this.applyNow(doc));
+    const tracked = next.catch(() => undefined);
+    this.queues.set(key, tracked);
+    void tracked.then(() => {
+      if (this.queues.get(key) === tracked) this.queues.delete(key);
+    });
+    return next;
+  }
 
-    // Replicated docs are untrusted: reject anything that could escape the vault
-    // or write into config/dot-folders. Drop-and-log; never write.
+  private async applyNow(doc: FileDoc): Promise<void> {
+    // Replicated docs are untrusted and not runtime-typed, so validation comes
+    // before anything that assumes doc.path is a string. Rejects traversal,
+    // absolute paths and dot-folders. Drop-and-log; never write.
     const safePath = normalizeVaultPath(doc.path);
     if (safePath === null) {
       console.warn(`Obsyncian: dropped doc with unsafe path: ${JSON.stringify(doc.path)}`);
       return;
     }
+
+    if (!isNote(safePath)) return;
 
     // Require the path to be canonical and to match the doc id. Anything else
     // aliases one vault file under two document ids: the Reconciler compares the

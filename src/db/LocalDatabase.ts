@@ -17,6 +17,9 @@ export class LocalDatabase {
   async putFile(doc: FileDoc): Promise<FileDoc> {
     for (let attempt = 0; ; attempt++) {
       const existing = await this.getFile(doc._id);
+      // Last-write-wins is by mtime, not by who retries last: a write that lost
+      // the race must not put its older payload over the newer winner.
+      if (existing && existing.mtime > doc.mtime) return existing;
       const toPut: FileDoc = existing ? { ...doc, _rev: existing._rev } : { ...doc };
       try {
         const res = await this.db.put(toPut as PouchDB.Core.PutDocument<FileDoc>);
@@ -38,16 +41,26 @@ export class LocalDatabase {
     }
   }
 
+  // Same read-then-put race as putFile, so it retries the same way.
   async deleteFile(id: string): Promise<void> {
-    const existing = await this.getFile(id);
-    if (!existing || existing.deleted) return;
-    await this.db.put({
-      ...existing,
-      deleted: true,
-      content: "",
-      size: 0,
-      mtime: Date.now(),
-    } as PouchDB.Core.PutDocument<FileDoc>);
+    for (let attempt = 0; ; attempt++) {
+      const existing = await this.getFile(id);
+      if (!existing || existing.deleted) return;
+      try {
+        await this.db.put({
+          ...existing,
+          deleted: true,
+          content: "",
+          size: 0,
+          mtime: Date.now(),
+        } as PouchDB.Core.PutDocument<FileDoc>);
+        return;
+      } catch (e) {
+        if ((e as PouchDB.Core.Error).status !== 409 || attempt >= PUT_CONFLICT_RETRIES) {
+          throw e;
+        }
+      }
+    }
   }
 
   async allFiles(): Promise<FileDoc[]> {

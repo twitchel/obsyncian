@@ -61,6 +61,19 @@ describe("VaultWriter", () => {
     }
   });
 
+  // Copilot review: doc.path is attacker-influenceable and not runtime-typed, so
+  // the type guard has to run before anything calls a string method on it.
+  it("drops a doc whose path is not a string instead of throwing", async () => {
+    const adapter = new FakeVaultAdapter();
+    const writer = new VaultWriter(adapter, new ChangeSuppressor());
+    const hostile = {
+      _id: "a.md", type: "note", path: 123,
+      content: "x", mtime: 1, ctime: 1, size: 1,
+    } as unknown as FileDoc;
+    await expect(writer.apply(hostile)).resolves.toBeUndefined();
+    expect(await adapter.listNotes()).toEqual([]);
+  });
+
   // Review finding 3 (Important): a non-canonical path normalised to a different
   // string, so VaultWriter wrote to "a.md" while the Reconciler compared the raw
   // "./a.md" — the mtime guard was skipped and stale content clobbered newer local
@@ -105,6 +118,32 @@ describe("VaultWriter", () => {
       writer.apply(makeNoteDoc("a.md", "hello", { mtime: 1, ctime: 1 }))
     ).rejects.toThrow("disk full");
     expect(suppressor.consume("a.md")).toBe(false);
+  });
+
+  // Copilot review: the changes feed fires apply() per revision without ordering
+  // them, so two revisions of one note could do vault I/O concurrently and land
+  // out of order, leaving stale content on disk.
+  it("serialises concurrent applies for one path so the last revision wins", async () => {
+    const adapter = new FakeVaultAdapter();
+    const writer = new VaultWriter(adapter, new ChangeSuppressor());
+
+    // Make the first write slower than the second so unordered I/O would finish
+    // in the wrong order.
+    const realWrite = adapter.write.bind(adapter);
+    let first = true;
+    adapter.write = async (p: string, c: string) => {
+      const delay = first ? 40 : 0;
+      first = false;
+      await new Promise((r) => setTimeout(r, delay));
+      await realWrite(p, c);
+    };
+
+    await Promise.all([
+      writer.apply(makeNoteDoc("a.md", "rev one", { mtime: 1, ctime: 1 })),
+      writer.apply(makeNoteDoc("a.md", "rev two", { mtime: 2, ctime: 1 })),
+    ]);
+
+    expect(await adapter.read("a.md")).toBe("rev two");
   });
 
   it("does not delete a vault file when a deleted doc has an unsafe path", async () => {

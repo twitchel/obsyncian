@@ -1,6 +1,11 @@
 // tests/settings.test.ts
 import { describe, it, expect } from "vitest";
-import { DEFAULT_SETTINGS, remoteUrlFor, isInsecureServerUrl } from "../src/settings";
+import {
+  DEFAULT_SETTINGS,
+  remoteUrlFor,
+  isInsecureServerUrl,
+  settingsError,
+} from "../src/settings";
 
 describe("settings", () => {
   it("has empty defaults", () => {
@@ -30,6 +35,29 @@ describe("settings", () => {
         syncPassword: "",
       })
     ).toBe("https://sync.example.com/db/v-1");
+  });
+});
+
+// Copilot review: a bare host like "sync.example.com" produced the relative name
+// "sync.example.com/db/v", which PouchDB treats as a LOCAL database — so "Test
+// connection" reported success while no gateway was ever contacted.
+describe("settingsError", () => {
+  const base = { serverUrl: "https://h.example.com", vaultId: "v1", syncUsername: "u", syncPassword: "p" };
+
+  it("accepts a fully configured http(s) server", () => {
+    expect(settingsError(base)).toBeNull();
+    expect(settingsError({ ...base, serverUrl: "http://localhost:5984" })).toBeNull();
+  });
+
+  it("rejects a server URL that is not an absolute http(s) URL", () => {
+    expect(settingsError({ ...base, serverUrl: "sync.example.com" })).toMatch(/http/i);
+    expect(settingsError({ ...base, serverUrl: "ftp://h.example.com" })).toMatch(/http/i);
+    expect(settingsError({ ...base, serverUrl: "not a url" })).toMatch(/http/i);
+  });
+
+  it("reports missing server URL and vault id", () => {
+    expect(settingsError({ ...base, serverUrl: "" })).toMatch(/server url/i);
+    expect(settingsError({ ...base, vaultId: "" })).toMatch(/vault id/i);
   });
 });
 

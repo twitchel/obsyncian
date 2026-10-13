@@ -23,8 +23,9 @@ export function normalizeVaultPath(path: string): string | null {
   // Any parent-traversal segment escapes the vault — reject.
   if (segments.some((s) => s === "..")) return null;
 
-  // v0.1: never write into dot-folders (.obsidian/, .trash/, …).
-  if (segments[0].startsWith(".")) return null;
+  // v0.1: never write into dot-folders (.obsidian/, .trash/, …) at any depth —
+  // Obsidian hides them, so a nested one is somewhere files can land unseen.
+  if (segments.some((s) => s.startsWith("."))) return null;
 
   return segments.join("/");
 }

@@ -35,6 +35,17 @@ describe("normalizeVaultPath", () => {
     expect(normalizeVaultPath(".trash/old.md")).toBeNull();
   });
 
+  // Dot-folders are hidden in Obsidian's UI at any depth, so a nested one is a
+  // place to drop files the user cannot see. Replicated paths are untrusted.
+  it("rejects dot-folders at any depth, not just the vault root", () => {
+    expect(normalizeVaultPath("Notes/.hidden/x.md")).toBeNull();
+    expect(normalizeVaultPath("a/b/.git/config.md")).toBeNull();
+  });
+
+  it("accepts a dot inside a segment name", () => {
+    expect(normalizeVaultPath("Notes/v1.2 plan.md")).toBe("Notes/v1.2 plan.md");
+  });
+
   it("rejects empty or whitespace-only paths", () => {
     expect(normalizeVaultPath("")).toBeNull();
     expect(normalizeVaultPath("   ")).toBeNull();

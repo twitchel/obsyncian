@@ -1,7 +1,7 @@
 // src/SettingsTab.ts
 import { App, Notice, PluginSettingTab, Setting } from "obsidian";
 import type ObsyncianPlugin from "./main";
-import { isInsecureServerUrl } from "./settings";
+import { isInsecureServerUrl, settingsError } from "./settings";
 import { createRemotePouch } from "./db/createPouch";
 import { Replicator } from "./db/Replicator";
 
@@ -100,6 +100,13 @@ export class ObsyncianSettingTab extends PluginSettingTab {
       .setDesc("Verify the server and vault credential are reachable.")
       .addButton((b) =>
         b.setButtonText("Test").onClick(async () => {
+          // Check the configuration first: PouchDB would treat a non-URL server
+          // name as a local database and report success without contacting one.
+          const configError = settingsError(this.plugin.settings);
+          if (configError) {
+            new Notice(configError);
+            return;
+          }
           const remote = createRemotePouch(this.plugin.settings);
           const rep = new Replicator(remote, remote);
           const result = await rep.testConnection();

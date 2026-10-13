@@ -4,6 +4,10 @@ import { VaultAdapter } from "./VaultAdapter";
 import { ChangeSuppressor } from "./ChangeSuppressor";
 import { isNote, isReservedDocId, makeNoteDoc } from "../model/FileDoc";
 
+// A folder may be named "Archive.md", so the path suffix cannot decide this —
+// callers pass the kind from the Obsidian event (TFile vs TFolder).
+export type VaultEntryKind = "file" | "folder";
+
 export class VaultWatcher {
   constructor(
     private db: LocalDatabase,
@@ -20,21 +24,22 @@ export class VaultWatcher {
     await this.db.putFile(makeNoteDoc(path, content, stat));
   }
 
-  async onDelete(path: string): Promise<void> {
-    // Obsidian fires a single event for a deleted folder, not one per child, so
-    // a non-note path is treated as a folder and its notes are deleted too.
-    if (!isNote(path)) {
+  // Obsidian fires a single event for a deleted folder, not one per child, so a
+  // folder delete is fanned out to the notes beneath it.
+  async onDelete(path: string, kind: VaultEntryKind): Promise<void> {
+    if (kind === "folder") {
       await this.deleteUnder(path);
       return;
     }
+    if (!isNote(path)) return;
     if (this.skipReserved(path)) return;
     if (this.suppressor.consume(path)) return;
     await this.db.deleteFile(path);
   }
 
-  async onRename(oldPath: string, newPath: string): Promise<void> {
+  async onRename(oldPath: string, newPath: string, kind: VaultEntryKind): Promise<void> {
     // A renamed folder likewise arrives as one event covering every note below it.
-    if (!isNote(oldPath) && !isNote(newPath)) {
+    if (kind === "folder") {
       await this.renameUnder(oldPath, newPath);
       return;
     }
@@ -77,7 +82,7 @@ export class VaultWatcher {
     const newBase = newFolder.replace(/\/+$/, "");
     for (const oldPath of await this.childNotesOf(oldFolder)) {
       const newPath = `${newBase}/${oldPath.slice(oldPrefix.length)}`;
-      await this.onRename(oldPath, newPath);
+      await this.onRename(oldPath, newPath, "file");
     }
   }
 }

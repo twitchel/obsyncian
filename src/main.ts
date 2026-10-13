@@ -1,16 +1,20 @@
 // src/main.ts
-import { Plugin, TFile } from "obsidian";
-import { DEFAULT_SETTINGS, ObsyncianSettings } from "./settings";
+import { Plugin, TAbstractFile, TFile, TFolder } from "obsidian";
+import { DEFAULT_SETTINGS, ObsyncianSettings, settingsError } from "./settings";
 import { ObsyncianSettingTab } from "./SettingsTab";
 import { createLocalPouch, createRemotePouch } from "./db/createPouch";
 import { LocalDatabase } from "./db/LocalDatabase";
 import { Replicator } from "./db/Replicator";
 import { ObsidianVaultAdapter } from "./vault/ObsidianVaultAdapter";
 import { ChangeSuppressor } from "./vault/ChangeSuppressor";
-import { VaultWatcher } from "./vault/VaultWatcher";
+import { VaultEntryKind, VaultWatcher } from "./vault/VaultWatcher";
 import { VaultWriter } from "./vault/VaultWriter";
 import { Reconciler } from "./sync/Reconciler";
 import { StatusBar } from "./ui/StatusBar";
+
+function kindOf(f: TAbstractFile): VaultEntryKind {
+  return f instanceof TFolder ? "folder" : "file";
+}
 
 export default class ObsyncianPlugin extends Plugin {
   settings!: ObsyncianSettings;
@@ -50,14 +54,16 @@ export default class ObsyncianPlugin extends Plugin {
         if (f instanceof TFile) this.track(this.watcher.onCreateOrModify(f.path));
       })
     );
-    // No TFile guard: a folder delete arrives as one event and the watcher fans
-    // it out to the notes beneath it.
+    // Pass the kind from the event: a folder can be named "Archive.md", so the
+    // watcher must not infer file-vs-folder from the path.
     this.registerEvent(
-      this.app.vault.on("delete", (f) => this.track(this.watcher.onDelete(f.path)))
+      this.app.vault.on("delete", (f) =>
+        this.track(this.watcher.onDelete(f.path, kindOf(f)))
+      )
     );
     this.registerEvent(
       this.app.vault.on("rename", (f, oldPath) =>
-        this.track(this.watcher.onRename(oldPath, f.path))
+        this.track(this.watcher.onRename(oldPath, f.path, kindOf(f)))
       )
     );
 
@@ -111,8 +117,13 @@ export default class ObsyncianPlugin extends Plugin {
   }
 
   private startSync(localPouch: PouchDB.Database): void {
-    if (!this.settings.serverUrl) {
-      this.statusBar.update("idle");
+    const configError = settingsError(this.settings);
+    if (configError) {
+      // Not an error state when nothing is configured yet — only once the user
+      // has started filling it in and left it unusable.
+      const started = this.settings.serverUrl || this.settings.vaultId;
+      this.statusBar.update(started ? "error" : "idle");
+      if (started) console.warn(`Obsyncian: sync not started — ${configError}`);
       return;
     }
     const remote = createRemotePouch(this.settings);

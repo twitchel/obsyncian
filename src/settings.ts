@@ -22,6 +22,25 @@ export function remoteUrlFor(settings: ObsyncianSettings): string {
   return `${base}/db/${settings.vaultId}`;
 }
 
+// Why a configuration error, not a silent fallback: PouchDB treats a name that
+// is not an absolute http(s) URL as a LOCAL database, so a bare host would make
+// "Test connection" succeed against a local store without reaching any gateway.
+export function settingsError(settings: ObsyncianSettings): string | null {
+  if (!settings.serverUrl.trim()) return "Server URL is not set.";
+  if (!settings.vaultId.trim()) return "Vault ID is not set.";
+
+  let u: URL;
+  try {
+    u = new URL(settings.serverUrl);
+  } catch {
+    return "Server URL must be a full http:// or https:// URL.";
+  }
+  if (u.protocol !== "http:" && u.protocol !== "https:") {
+    return "Server URL must be a full http:// or https:// URL.";
+  }
+  return null;
+}
+
 function stripUserinfo(serverUrl: string): string {
   try {
     const u = new URL(serverUrl);

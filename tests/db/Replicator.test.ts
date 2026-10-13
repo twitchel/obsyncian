@@ -21,6 +21,33 @@ describe("Replicator", () => {
     expect(await rep.testConnection()).toEqual({ ok: true });
   });
 
+  // Copilot review: the raw exception was handed straight to a settings Notice.
+  // PouchDB/transport errors carry request detail, and the repo rule is that
+  // surfaced errors never echo credentials or the endpoint.
+  it("testConnection reports a scrubbed message, not the raw error", async () => {
+    const failing = {
+      info: async () => {
+        throw new Error("failed to fetch https://u:p@h.example.com/db/v1/_all_docs");
+      },
+    } as unknown as PouchDB.Database;
+    const rep = new Replicator(createMemoryPouch(), failing);
+    const result = await rep.testConnection();
+
+    expect(result.ok).toBe(false);
+    expect(result.error).toBeDefined();
+    expect(result.error).not.toMatch(/h\.example\.com|u:p|_all_docs/);
+  });
+
+  it("testConnection maps an auth failure to a credential hint", async () => {
+    const unauthorized = {
+      info: async () => {
+        throw Object.assign(new Error("unauthorized"), { status: 401 });
+      },
+    } as unknown as PouchDB.Database;
+    const rep = new Replicator(createMemoryPouch(), unauthorized);
+    expect((await rep.testConnection()).error).toMatch(/credential|username|password/i);
+  });
+
   it("live-syncs a doc from remote to local", async () => {
     const localPouch = createMemoryPouch();
     const remotePouch = createMemoryPouch();
