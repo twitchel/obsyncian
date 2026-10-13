@@ -85,6 +85,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       # Provision the Trivy CLI; the scan itself is `make security`.
-      # Pin to a released tag; bump periodically.
-      - uses: aquasecurity/setup-trivy@v0.2.0
+      # Pinned to the tag's commit sha; bump periodically.
+      - uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
       - run: make security
