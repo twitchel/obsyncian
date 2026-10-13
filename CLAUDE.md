@@ -4,14 +4,26 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Repository state
 
-This repo currently contains **only design docs — no code yet**. The plugin is built
-by executing the implementation plan:
+v0.1 (notes-only) is implemented: all 14 tasks of the plan below are built and green.
 
 - `docs/superpowers/specs/2026-07-16-obsyncian-plugin-design.md` — approved design (the "why")
 - `docs/superpowers/plans/2026-07-16-obsyncian-notes-sync.md` — task-by-task plan for v0.1 (the "how"), Tasks 1–14
 
-The plan is the authority on file layout, interfaces, and step order. Read the relevant
-task before writing a file it owns; do not improvise a different structure.
+The spec is the binding authority; the plan argues from it. Where they disagree, the
+spec wins. For later milestones (chunking/binaries, conflict UI, encryption,
+hardening), follow the same pattern rather than improvising a different structure.
+
+**Not yet verified:** the manual end-to-end pass (plan Task 13, steps 4–6) has never
+run, because `obsyncian-server` has no `/db/<vaultId>` gateway yet. So
+`ObsidianVaultAdapter`, `SettingsTab`, `obsidianFetch`/`requestUrl` and the `main.ts`
+wiring have never executed inside Obsidian, and the origin-scoped auth has never met a
+real 401. Treat that layer as unproven. Whether `requestUrl` re-sends `Authorization`
+across a cross-origin redirect is still uncharacterised.
+
+**Known gap:** notes under `_`-prefixed folders (`_templates/`) do not sync. CouchDB
+reserves `_`-prefixed document ids while the spec pins `_id` to the vault path;
+`isReservedDocId` skips them with a warning. Lifting this needs an id encoding — a
+v0.2 data-model decision.
 
 ## Commands
 
@@ -64,7 +76,10 @@ is a design regression even if tests pass.
 5. **Replicated documents are untrusted input.** Every DB→vault write passes through
    `normalizeVaultPath()` (`src/vault/pathSafety.ts`) before touching the filesystem.
    Rejected docs are dropped and logged, never written. Both `VaultWriter` and
-   `Reconciler` route through that single choke point.
+   `Reconciler` route through that single choke point. `VaultWriter` additionally
+   requires the path to be already canonical and to equal `doc._id`: anything else
+   aliases one vault file under two document ids, which bypasses the `Reconciler`'s
+   mtime guard and lets stale content clobber newer local edits.
 6. **Never log the sync credential** or the full endpoint; scrub error strings before
    surfacing them to UI or console.
 
@@ -104,7 +119,15 @@ attaches it **only** when the request origin matches the configured Server URL o
 pushes. Remote change → replication pulls → `LocalDatabase` changes feed →
 `VaultWriter.apply` → vault. Each DB→vault write calls `ChangeSuppressor.suppress(path)`
 so the echoed vault event is consumed once and does not loop back, with a
-content-equality check as a second guard.
+content-equality check as a second guard. A failed write releases its suppression —
+leaving it armed would swallow the user's next real edit to that path.
+
+**Startup ordering.** `main.ts` must finish `Reconciler.run()` before subscribing the
+DB→vault change feed. Subscribing earlier races the reconciler, and a feed-driven
+write can arm the suppressor that the reconciler's own push then consumes.
+
+**Folder events.** Obsidian fires one event per folder, not per child, so
+`VaultWatcher` fans folder deletes and renames out to the notes beneath them.
 
 ## v0.1 scope
 
