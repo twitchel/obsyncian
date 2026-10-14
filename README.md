@@ -46,5 +46,5 @@ All repeatable actions go through `make`; CI invokes only these targets.
 make            # list targets
 make check      # lint + typecheck + test + build
 make test       # unit tests (network-free)
-make test-integration   # needs a local CouchDB (docker-compose up -d)
+make test-integration   # needs a local CouchDB (docker compose up -d)
 ```

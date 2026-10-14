@@ -46,9 +46,7 @@ Single test file during the red→green loop (the one sanctioned non-`make` comm
 npx vitest run tests/db/LocalDatabase.test.ts
 ```
 
-Integration tests need CouchDB: `docker-compose up -d` (admin/password on :5984;
-Compose v2 is installed here as the standalone `docker-compose` binary, so the
-`docker compose` subcommand form does not resolve),
+Integration tests need CouchDB: `docker compose up -d` (admin/password on :5984),
 override with `COUCH_URL`. That `docker-compose.yml` exists **for the integration
 suite only** — it is not a manual-testing target and not a deployment story.
 
