@@ -1,0 +1,47 @@
+{
+  "name": "obsyncian",
+  "version": "0.1.0",
+  "description": "Self-hosted Obsidian vault sync via CouchDB live replication.",
+  "main": "main.js",
+  "scripts": {
+    "dev": "node esbuild.config.mjs",
+    "build": "tsc -noEmit -skipLibCheck && node esbuild.config.mjs production",
+    "lint": "eslint src tests",
+    "typecheck": "tsc -noEmit -skipLibCheck",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:integration": "vitest run --config vitest.integration.config.ts"
+  },
+  "keywords": [
+    "obsidian",
+    "sync",
+    "couchdb",
+    "pouchdb"
+  ],
+  "author": "Daniel Jones",
+  "license": "MIT",
+  "devDependencies": {
+    "@eslint/js": "^9.9.0",
+    "@types/node": "^20.11.0",
+    "@types/pouchdb-adapter-http": "^6.1.6",
+    "@types/pouchdb-adapter-idb": "^6.1.7",
+    "@types/pouchdb-adapter-memory": "^6.1.6",
+    "@types/pouchdb-core": "^7.0.15",
+    "@types/pouchdb-replication": "^6.4.7",
+    "builtin-modules": "^3.3.0",
+    "esbuild": "^0.28.2",
+    "eslint": "^9.9.0",
+    "obsidian": "^1.5.7",
+    "pouchdb-adapter-memory": "^9.0.0",
+    "tslib": "^2.6.2",
+    "typescript": "^5.4.5",
+    "typescript-eslint": "^8.0.0",
+    "vitest": "^4.1.11"
+  },
+  "dependencies": {
+    "pouchdb-adapter-http": "^9.0.0",
+    "pouchdb-adapter-idb": "^9.0.0",
+    "pouchdb-core": "^9.0.0",
+    "pouchdb-replication": "^9.0.0"
+  }
+}

@@ -1,0 +1,6 @@
+# Trivy suppressions: one CVE id (or secret finding id) per line with a reason.
+# Keep this list short and reviewed.
+#
+# The docker-compose.yml CouchDB password ("password") is an integration-test-only
+# credential for a service that is never exposed publicly; it is not a real secret.
+# Add specific finding ids here if the secret scanner flags it.

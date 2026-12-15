@@ -1,0 +1,56 @@
+// src/sync/Reconciler.ts
+import { LocalDatabase } from "../db/LocalDatabase";
+import { VaultAdapter } from "../vault/VaultAdapter";
+import { VaultWatcher } from "../vault/VaultWatcher";
+import { VaultWriter } from "../vault/VaultWriter";
+
+export class Reconciler {
+  constructor(
+    private db: LocalDatabase,
+    private adapter: VaultAdapter,
+    private watcher: VaultWatcher,
+    private writer: VaultWriter
+  ) {}
+
+  async run(): Promise<void> {
+    const notePaths = await this.adapter.listNotes();
+    const noteSet = new Set(notePaths);
+    const dbDocs = await this.db.allFiles();
+    const dbById = new Map(dbDocs.map((d) => [d._id, d]));
+
+    // Vault -> DB: push notes that are new or newer on disk.
+    for (const path of notePaths) {
+      const stat = await this.adapter.stat(path);
+      const doc = dbById.get(path);
+      // Newer-on-disk wins, tombstones included: a file that post-dates a
+      // tombstone was restored or recreated after the delete, so it is pushed
+      // back. A file older than the tombstone means the delete came later and
+      // is applied to the vault by the second loop.
+      if (!doc || stat.mtime > doc.mtime) {
+        await this.watcher.onCreateOrModify(path);
+      }
+    }
+
+    // DB -> Vault: apply deletions, DB-only notes, and DB-newer notes.
+    // Loop 1 may have resurrected tombstoned docs (a file restored on disk while
+    // the plugin was not running), so re-read each doc instead of trusting the
+    // snapshot — acting on a stale tombstone here would delete that live file.
+    for (const stale of dbDocs) {
+      const doc = await this.db.getFile(stale._id);
+      if (!doc) continue;
+
+      if (doc.deleted) {
+        await this.writer.apply(doc);
+        continue;
+      }
+      if (!noteSet.has(doc.path)) {
+        await this.writer.apply(doc);
+        continue;
+      }
+      const stat = await this.adapter.stat(doc.path);
+      if (doc.mtime > stat.mtime) {
+        await this.writer.apply(doc);
+      }
+    }
+  }
+}

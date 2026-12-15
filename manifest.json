@@ -1,0 +1,9 @@
+{
+  "id": "obsyncian",
+  "name": "Obsyncian",
+  "version": "0.1.0",
+  "minAppVersion": "1.4.0",
+  "description": "Self-hosted vault sync via CouchDB live replication (notes-only, v0.1).",
+  "author": "Daniel Jones",
+  "isDesktopOnly": false
+}

@@ -1,0 +1,18 @@
+# INTEGRATION TEST SUITE ONLY. Production is owned by the obsyncian-server repo,
+# and the plugin talks only to that server's gateway (never CouchDB directly).
+# This raw CouchDB exists so the opt-in integration tests can exercise the sync
+# engine against a real CouchDB. It is not a manual-testing target.
+services:
+  couchdb:
+    image: couchdb:3.3
+    restart: unless-stopped
+    environment:
+      COUCHDB_USER: admin
+      COUCHDB_PASSWORD: password
+    ports:
+      - "5984:5984"
+    volumes:
+      - couchdata:/opt/couchdb/data
+
+volumes:
+  couchdata:
