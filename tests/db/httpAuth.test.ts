@@ -1,14 +1,9 @@
 // tests/db/httpAuth.test.ts
-import { describe, it, expect } from "vitest";
-import { basicAuthHeader, sameOrigin, authHeadersFor } from "../../src/db/httpAuth";
+import { describe, it, expect, vi } from "vitest";
+import { sameOrigin, authHeadersFor, bearerFetch } from "../../src/db/httpAuth";
 
-describe("basicAuthHeader", () => {
-  it("builds a UTF-8-safe Basic header", () => {
-    expect(basicAuthHeader("user", "pass")).toBe(
-      "Basic " + Buffer.from("user:pass", "utf8").toString("base64")
-    );
-  });
-});
+const LOC = "https://h.example.com/v/ovault1";
+const TOKEN = "obs_c1_secret";
 
 describe("sameOrigin", () => {
   it("matches same scheme+host+port", () => {
@@ -24,14 +19,48 @@ describe("sameOrigin", () => {
 });
 
 describe("authHeadersFor", () => {
-  it("attaches auth to the configured server origin", () => {
-    const h = authHeadersFor("https://h.example.com/db/v/_bulk_docs", "https://h.example.com", "u", "p");
-    expect(h.Authorization).toBe(basicAuthHeader("u", "p"));
+  it("sends a Bearer header to the vault location origin", () => {
+    expect(authHeadersFor("https://h.example.com/v/ovault1/_bulk_docs", LOC, TOKEN)).toEqual({
+      Authorization: `Bearer ${TOKEN}`,
+    });
   });
-  it("omits auth for a foreign origin (no credential leak)", () => {
-    expect(authHeadersFor("https://evil.example.com/x", "https://h.example.com", "u", "p")).toEqual({});
+  it("omits the header for a foreign origin", () => {
+    expect(authHeadersFor("https://evil.example.com/x", LOC, TOKEN)).toEqual({});
   });
-  it("omits auth when no username is configured", () => {
-    expect(authHeadersFor("https://h.example.com/x", "https://h.example.com", "", "")).toEqual({});
+  it("omits the header when no token is set", () => {
+    expect(authHeadersFor("https://h.example.com/x", LOC, "")).toEqual({});
+  });
+});
+
+describe("bearerFetch", () => {
+  const run = async (url: string, init?: RequestInit) => {
+    const inner = vi.fn(async () => new Response("ok"));
+    await bearerFetch(inner, LOC, TOKEN)(url, init);
+    const sent = (inner.mock.calls[0] as unknown[])[1] as RequestInit;
+    return { sent, headers: new Headers(sent.headers) };
+  };
+
+  it("adds the Bearer header for the vault origin", async () => {
+    const { headers } = await run("https://h.example.com/v/ovault1/_changes");
+    expect(headers.get("authorization")).toBe(`Bearer ${TOKEN}`);
+  });
+  it("sends no Authorization to another origin, such as a redirect target", async () => {
+    const { headers } = await run("https://other.example.org/v/ovault1/_changes");
+    expect(headers.get("authorization")).toBeNull();
+  });
+  it("strips a caller-supplied Authorization for another origin", async () => {
+    const { headers } = await run("https://other.example.org/x", {
+      headers: { Authorization: "Bearer stolen" },
+    });
+    expect(headers.get("authorization")).toBeNull();
+  });
+  it("keeps the other headers and never puts the token in the URL", async () => {
+    const inner = vi.fn(async () => new Response("ok"));
+    await bearerFetch(inner, LOC, TOKEN)("https://h.example.com/v/ovault1/_changes", {
+      headers: { Accept: "application/json" },
+    });
+    const [url, init] = inner.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).not.toContain(TOKEN);
+    expect(new Headers(init.headers).get("accept")).toBe("application/json");
   });
 });
