@@ -1,7 +1,7 @@
 // src/errors.ts
 
-// Text of an error that is safe to log or show. Known secrets, URL userinfo and
-// Authorization values are replaced; the raw error can carry a credential.
+// Text of an error that is safe to log or show. Known secrets, URL userinfo,
+// Authorization values and setup codes are replaced; the raw error can carry a credential.
 export function scrubError(e: unknown, secrets: string[]): string {
   let text: string;
   if (e instanceof Error) text = e.message;
@@ -14,5 +14,6 @@ export function scrubError(e: unknown, secrets: string[]): string {
   for (const s of secrets) if (s) text = text.split(s).join("[redacted]");
   return text
     .replace(/(\w+:\/\/)[^/\s@]*@/g, "$1[redacted]@")
-    .replace(/\b(Basic|Bearer)\s+[^\s,;"']+/gi, "$1 [redacted]");
+    .replace(/\b(Basic|Bearer)\s+[^\s,;"']+/gi, "$1 [redacted]")
+    .replace(/\bosc_[a-z2-7]+/g, "osc_[redacted]");
 }

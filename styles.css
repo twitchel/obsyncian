@@ -1,0 +1,13 @@
+.obsyncian-setup-host {
+  font-size: var(--font-ui-large);
+  font-weight: var(--font-bold);
+  word-break: break-all;
+}
+
+.obsyncian-setup-warning {
+  color: var(--text-warning);
+}
+
+.obsyncian-setup-replace {
+  color: var(--text-error);
+}
