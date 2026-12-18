@@ -1,6 +1,6 @@
 {
   "name": "obsyncian",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Self-hosted Obsidian vault sync via CouchDB live replication.",
   "main": "main.js",
   "scripts": {
