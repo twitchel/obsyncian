@@ -1,7 +1,7 @@
 // src/SettingsTab.ts
 import { App, Notice, PluginSettingTab, Setting } from "obsidian";
 import type ObsyncianPlugin from "./main";
-import { isInsecureServerUrl, settingsError } from "./settings";
+import { isInsecureRemote, settingsError } from "./settings";
 import { createRemotePouch } from "./db/createPouch";
 import { Replicator } from "./db/Replicator";
 
@@ -25,79 +25,54 @@ export class ObsyncianSettingTab extends PluginSettingTab {
     containerEl.empty();
     containerEl.createEl("h2", { text: "Obsyncian" });
 
-    // Security notice: the sync credential is stored unencrypted in this plugin's
+    // Security notice: the access token is stored unencrypted in this plugin's
     // data.json (inside the vault). Warn the user so they don't sync it around.
     const warn = this.banner(containerEl, "obsyncian-warning");
     warn.createEl("strong", { text: "Security: " });
     warn.appendText(
-      "Your sync username/password are stored unencrypted in this plugin's " +
+      "Your access token is stored unencrypted in this plugin's " +
         "data.json inside the vault. Exclude .obsidian/plugins/obsyncian/data.json " +
-        "from any external sync (git, Dropbox, iCloud). If a credential leaks, " +
-        "rotate it on your Obsyncian server."
+        "from any external sync (git, Dropbox, iCloud). If the token leaks, " +
+        "revoke it on your Obsyncian server."
     );
 
-    // Cleartext-transport warning: http: to a non-loopback host would send the
-    // credential in the clear. Created once and toggled in place (no full
-    // re-render, which would drop text-field focus mid-typing).
-    const insecure = this.banner(containerEl, "obsyncian-insecure");
-    insecure.style.borderColor = "var(--text-error)";
-    insecure.createEl("strong", { text: "Insecure connection: " });
-    insecure.appendText(
-      "Server URL uses http:// to a remote host, so your credential and notes " +
-        "travel unencrypted. Use https:// for anything other than localhost."
-    );
-    const refreshInsecure = () => {
-      insecure.style.display = isInsecureServerUrl(this.plugin.settings.serverUrl) ? "" : "none";
+    // Advisory only: never blocks save or sync.
+    const httpWarn = containerEl.createEl("div", {
+      cls: "obsyncian-http-warning",
+      text: "This location uses http. The token and your notes travel unencrypted. Use https when the server has it.",
+    });
+    httpWarn.style.fontSize = "var(--font-ui-smaller)";
+    httpWarn.style.color = "var(--text-warning)";
+    const showHttpWarn = () => {
+      httpWarn.style.display = isInsecureRemote(this.plugin.settings.vaultLocation) ? "" : "none";
     };
-    refreshInsecure();
+    showHttpWarn();
 
     new Setting(containerEl)
-      .setName("Server URL")
-      .setDesc("Your Obsyncian server, e.g. https://sync.example.com")
+      .setName("Vault location")
+      .setDesc("The vault location from your Obsyncian server, e.g. https://sync.example.com/v/<vault id>.")
       .addText((t) =>
-        t
-          .setValue(this.plugin.settings.serverUrl)
-          .onChange(async (v) => {
-            this.plugin.settings.serverUrl = v.trim();
-            await this.plugin.saveSettings();
-            refreshInsecure();
-          })
-      );
-
-    new Setting(containerEl)
-      .setName("Vault ID")
-      .setDesc("The vault id issued by your Obsyncian server.")
-      .addText((t) =>
-        t.setValue(this.plugin.settings.vaultId).onChange(async (v) => {
-          this.plugin.settings.vaultId = v.trim();
+        t.setValue(this.plugin.settings.vaultLocation).onChange(async (v) => {
+          this.plugin.settings.vaultLocation = v.trim();
+          showHttpWarn();
           await this.plugin.saveSettings();
         })
       );
 
     new Setting(containerEl)
-      .setName("Sync username")
-      .setDesc("Username of the sync credential issued for this vault.")
-      .addText((t) =>
-        t.setValue(this.plugin.settings.syncUsername).onChange(async (v) => {
-          this.plugin.settings.syncUsername = v.trim();
-          await this.plugin.saveSettings();
-        })
-      );
-
-    new Setting(containerEl)
-      .setName("Sync password")
-      .setDesc("Password of the sync credential issued for this vault.")
+      .setName("Access token")
+      .setDesc("The access token issued for this vault. It starts with obs_.")
       .addText((t) => {
         t.inputEl.type = "password";
-        t.setValue(this.plugin.settings.syncPassword).onChange(async (v) => {
-          this.plugin.settings.syncPassword = v;
+        t.setValue(this.plugin.settings.accessToken).onChange(async (v) => {
+          this.plugin.settings.accessToken = v.trim();
           await this.plugin.saveSettings();
         });
       });
 
     new Setting(containerEl)
       .setName("Test connection")
-      .setDesc("Verify the server and vault credential are reachable.")
+      .setDesc("Verify the server and vault are reachable.")
       .addButton((b) =>
         b.setButtonText("Test").onClick(async () => {
           // Check the configuration first: PouchDB would treat a non-URL server

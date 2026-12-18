@@ -1,106 +1,132 @@
 // tests/settings.test.ts
 import { describe, it, expect } from "vitest";
-import {
-  DEFAULT_SETTINGS,
-  remoteUrlFor,
-  isInsecureServerUrl,
-  settingsError,
-} from "../src/settings";
+import { DEFAULT_SETTINGS, remoteUrlFor, settingsError, isInsecureRemote } from "../src/settings";
+
+const TOKEN = "obs_ocred123_sEcret-_Value9";
+const base = { vaultLocation: "https://sync.example.com/v/ovault123", accessToken: TOKEN };
 
 describe("settings", () => {
   it("has empty defaults", () => {
-    expect(DEFAULT_SETTINGS.serverUrl).toBe("");
-    expect(DEFAULT_SETTINGS.vaultId).toBe("");
-  });
-
-  it("remoteUrlFor builds the gateway URL, trimming trailing slash", () => {
-    expect(
-      remoteUrlFor({ serverUrl: "https://sync.example.com/", vaultId: "v-123", syncUsername: "", syncPassword: "" })
-    ).toBe("https://sync.example.com/db/v-123");
-    expect(
-      remoteUrlFor({ serverUrl: "https://sync.example.com", vaultId: "abc", syncUsername: "", syncPassword: "" })
-    ).toBe("https://sync.example.com/db/abc");
-  });
-
-  // Review finding 12 (re-graded Important): a Server URL pasted with userinfo
-  // (plausible for anyone coming from raw CouchDB URLs) was embedded verbatim in
-  // the PouchDB database name and could be echoed back through error Notices.
-  // The spec requires errors scrubbed so they never echo the credential.
-  // Defence in depth behind settingsError: even an unvalidated id must not be
-  // able to climb out of the /db/ path.
-  it("keeps the vault id inside the /db/ path even if it contains separators", () => {
-    expect(
-      remoteUrlFor({
-        serverUrl: "https://h.example.com",
-        vaultId: "../_all_dbs",
-        syncUsername: "",
-        syncPassword: "",
-      })
-    ).toBe("https://h.example.com/db/..%2F_all_dbs");
-  });
-
-  it("strips userinfo from the server URL so it cannot be echoed back", () => {
-    expect(
-      remoteUrlFor({
-        serverUrl: "https://user:s3cret@sync.example.com",
-        vaultId: "v-1",
-        syncUsername: "",
-        syncPassword: "",
-      })
-    ).toBe("https://sync.example.com/db/v-1");
+    expect(DEFAULT_SETTINGS).toEqual({ vaultLocation: "", accessToken: "" });
   });
 });
 
-// Copilot review: a bare host like "sync.example.com" produced the relative name
-// "sync.example.com/db/v", which PouchDB treats as a LOCAL database — so "Test
-// connection" reported success while no gateway was ever contacted.
+describe("remoteUrlFor", () => {
+  it("returns a good location as it is", () => {
+    expect(remoteUrlFor(base)).toBe("https://sync.example.com/v/ovault123");
+  });
+
+  it("drops a trailing slash", () => {
+    expect(remoteUrlFor({ ...base, vaultLocation: "https://sync.example.com/v/ovault123/" })).toBe(
+      "https://sync.example.com/v/ovault123"
+    );
+  });
+
+  it("drops a query string and a fragment", () => {
+    expect(remoteUrlFor({ ...base, vaultLocation: "https://sync.example.com/v/ovault123?x=1#f" })).toBe(
+      "https://sync.example.com/v/ovault123"
+    );
+  });
+
+  it("removes userinfo so it cannot reach an error Notice", () => {
+    expect(remoteUrlFor({ ...base, vaultLocation: "https://u:s3cret@sync.example.com/v/ovault123" })).toBe(
+      "https://sync.example.com/v/ovault123"
+    );
+  });
+
+  it("keeps the port", () => {
+    expect(remoteUrlFor({ ...base, vaultLocation: "https://h.example.com:8443/v/ovault123" })).toBe(
+      "https://h.example.com:8443/v/ovault123"
+    );
+  });
+});
+
 describe("settingsError", () => {
-  const base = { serverUrl: "https://h.example.com", vaultId: "v1", syncUsername: "u", syncPassword: "p" };
-
-  it("accepts a fully configured http(s) server", () => {
+  it("accepts a good location and token", () => {
     expect(settingsError(base)).toBeNull();
-    expect(settingsError({ ...base, serverUrl: "http://localhost:5984" })).toBeNull();
   });
 
-  it("rejects a server URL that is not an absolute http(s) URL", () => {
-    expect(settingsError({ ...base, serverUrl: "sync.example.com" })).toMatch(/http/i);
-    expect(settingsError({ ...base, serverUrl: "ftp://h.example.com" })).toMatch(/http/i);
-    expect(settingsError({ ...base, serverUrl: "not a url" })).toMatch(/http/i);
+  it("accepts a trailing slash, a query string and a fragment", () => {
+    expect(settingsError({ ...base, vaultLocation: "https://h.example.com/v/ov1/" })).toBeNull();
+    expect(settingsError({ ...base, vaultLocation: "https://h.example.com/v/ov1?a=b" })).toBeNull();
+    expect(settingsError({ ...base, vaultLocation: "https://h.example.com/v/ov1#f" })).toBeNull();
   });
 
-  // The vault id is concatenated into the gateway URL, so a traversal segment
-  // escapes the /db/ prefix entirely (".../db/../_all_dbs" -> ".../_all_dbs").
-  it("rejects a vault id that is not an opaque token", () => {
-    expect(settingsError({ ...base, vaultId: "../_all_dbs" })).toMatch(/vault id/i);
-    expect(settingsError({ ...base, vaultId: "a/b" })).toMatch(/vault id/i);
-    expect(settingsError({ ...base, vaultId: "v1?x=1" })).toMatch(/vault id/i);
-    expect(settingsError({ ...base, vaultId: "v1#f" })).toMatch(/vault id/i);
+  it("accepts http to a loopback host for local development", () => {
+    expect(settingsError({ ...base, vaultLocation: "http://localhost:8080/v/ov1" })).toBeNull();
+    expect(settingsError({ ...base, vaultLocation: "http://127.0.0.1:8080/v/ov1" })).toBeNull();
+    expect(settingsError({ ...base, vaultLocation: "http://[::1]:8080/v/ov1" })).toBeNull();
   });
 
-  it("accepts ordinary opaque vault ids", () => {
-    expect(settingsError({ ...base, vaultId: "v-123_ABC" })).toBeNull();
+  it("reports a missing location and a missing token", () => {
+    expect(settingsError({ ...base, vaultLocation: "" })).toMatch(/vault location/i);
+    expect(settingsError({ ...base, accessToken: "" })).toMatch(/access token/i);
   });
 
-  it("reports missing server URL and vault id", () => {
-    expect(settingsError({ ...base, serverUrl: "" })).toMatch(/server url/i);
-    expect(settingsError({ ...base, vaultId: "" })).toMatch(/vault id/i);
+  it("rejects a value that is not an absolute http(s) URL", () => {
+    for (const v of ["sync.example.com/v/ov1", "ftp://h.example.com/v/ov1", "not a url"]) {
+      expect(settingsError({ ...base, vaultLocation: v })).toMatch(/vault location/i);
+    }
+  });
+
+  it("accepts http to a remote host", () => {
+    expect(settingsError({ ...base, vaultLocation: "http://sync.example.com/v/ov1" })).toBeNull();
+  });
+
+  it("asks for an http:// or https:// URL", () => {
+    expect(settingsError({ ...base, vaultLocation: "not a url" })).toMatch(/full URL/);
+  });
+
+  it("rejects a path that is not /v/<id>", () => {
+    for (const v of [
+      "https://h.example.com",
+      "https://h.example.com/",
+      "https://h.example.com/db/ov1",
+      "https://h.example.com/v/",
+      "https://h.example.com/x/v/ov1",
+      "https://h.example.com/v/ov1/extra",
+    ]) {
+      expect(settingsError({ ...base, vaultLocation: v })).toMatch(/\/v\//);
+    }
+  });
+
+  it("rejects an id that is not an opaque token", () => {
+    for (const v of ["https://h.example.com/v/a%2Fb", "https://h.example.com/v/..", "https://h.example.com/v/a%20b"]) {
+      expect(settingsError({ ...base, vaultLocation: v })).toMatch(/vault location/i);
+    }
+  });
+
+  it("rejects userinfo in the location without echoing it", () => {
+    const msg = settingsError({ ...base, vaultLocation: "https://u:s3cret@h.example.com/v/ov1" });
+    expect(msg).toMatch(/user name or password/i);
+    expect(msg).not.toContain("s3cret");
+  });
+
+  it("rejects an access token that is not obs_<id>_<secret>", () => {
+    for (const t of ["abc", "obs_", "obs_id", "obs__secret", "obs_id_", "xyz_id_secret", "obs_id_sec ret"]) {
+      expect(settingsError({ ...base, accessToken: t })).toMatch(/access token/i);
+    }
   });
 });
 
-describe("isInsecureServerUrl", () => {
-  it("flags cleartext http to a remote host", () => {
-    expect(isInsecureServerUrl("http://sync.example.com")).toBe(true);
+describe("isInsecureRemote", () => {
+  it("is true for http to a remote host", () => {
+    expect(isInsecureRemote("http://sync.example.com/v/ov1")).toBe(true);
   });
-  it("allows https", () => {
-    expect(isInsecureServerUrl("https://sync.example.com")).toBe(false);
+
+  it("is false for https and for loopback http", () => {
+    for (const v of [
+      "https://sync.example.com/v/ov1",
+      "http://localhost:8080/v/ov1",
+      "http://127.0.0.1:8080/v/ov1",
+      "http://[::1]:8080/v/ov1",
+    ]) {
+      expect(isInsecureRemote(v)).toBe(false);
+    }
   });
-  it("exempts loopback http for local dev", () => {
-    expect(isInsecureServerUrl("http://localhost:8080")).toBe(false);
-    expect(isInsecureServerUrl("http://127.0.0.1:5984")).toBe(false);
-    expect(isInsecureServerUrl("http://[::1]:8080")).toBe(false);
-  });
-  it("returns false for empty/unparseable input", () => {
-    expect(isInsecureServerUrl("")).toBe(false);
-    expect(isInsecureServerUrl("not a url")).toBe(false);
+
+  it("is false for an empty or invalid value", () => {
+    expect(isInsecureRemote("")).toBe(false);
+    expect(isInsecureRemote("not a url")).toBe(false);
   });
 });
