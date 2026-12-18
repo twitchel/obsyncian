@@ -1,6 +1,6 @@
 // tests/settings.test.ts
 import { describe, it, expect } from "vitest";
-import { DEFAULT_SETTINGS, remoteUrlFor, settingsError } from "../src/settings";
+import { DEFAULT_SETTINGS, remoteUrlFor, settingsError, isInsecureRemote } from "../src/settings";
 
 const TOKEN = "obs_ocred123_sEcret-_Value9";
 const base = { vaultLocation: "https://sync.example.com/v/ovault123", accessToken: TOKEN };
@@ -69,8 +69,12 @@ describe("settingsError", () => {
     }
   });
 
-  it("rejects http to a remote host", () => {
-    expect(settingsError({ ...base, vaultLocation: "http://sync.example.com/v/ov1" })).toMatch(/https/i);
+  it("accepts http to a remote host", () => {
+    expect(settingsError({ ...base, vaultLocation: "http://sync.example.com/v/ov1" })).toBeNull();
+  });
+
+  it("asks for an http:// or https:// URL", () => {
+    expect(settingsError({ ...base, vaultLocation: "not a url" })).toMatch(/full URL/);
   });
 
   it("rejects a path that is not /v/<id>", () => {
@@ -102,5 +106,27 @@ describe("settingsError", () => {
     for (const t of ["abc", "obs_", "obs_id", "obs__secret", "obs_id_", "xyz_id_secret", "obs_id_sec ret"]) {
       expect(settingsError({ ...base, accessToken: t })).toMatch(/access token/i);
     }
+  });
+});
+
+describe("isInsecureRemote", () => {
+  it("is true for http to a remote host", () => {
+    expect(isInsecureRemote("http://sync.example.com/v/ov1")).toBe(true);
+  });
+
+  it("is false for https and for loopback http", () => {
+    for (const v of [
+      "https://sync.example.com/v/ov1",
+      "http://localhost:8080/v/ov1",
+      "http://127.0.0.1:8080/v/ov1",
+      "http://[::1]:8080/v/ov1",
+    ]) {
+      expect(isInsecureRemote(v)).toBe(false);
+    }
+  });
+
+  it("is false for an empty or invalid value", () => {
+    expect(isInsecureRemote("")).toBe(false);
+    expect(isInsecureRemote("not a url")).toBe(false);
   });
 });

@@ -1,7 +1,7 @@
 // src/SettingsTab.ts
 import { App, Notice, PluginSettingTab, Setting } from "obsidian";
 import type ObsyncianPlugin from "./main";
-import { settingsError } from "./settings";
+import { isInsecureRemote, settingsError } from "./settings";
 import { createRemotePouch } from "./db/createPouch";
 import { Replicator } from "./db/Replicator";
 
@@ -36,12 +36,25 @@ export class ObsyncianSettingTab extends PluginSettingTab {
         "revoke it on your Obsyncian server."
     );
 
+    // Advisory only: never blocks save or sync.
+    const httpWarn = containerEl.createEl("div", {
+      cls: "obsyncian-http-warning",
+      text: "This location uses http. The token and your notes travel unencrypted. Use https when the server has it.",
+    });
+    httpWarn.style.fontSize = "var(--font-ui-smaller)";
+    httpWarn.style.color = "var(--text-warning)";
+    const showHttpWarn = () => {
+      httpWarn.style.display = isInsecureRemote(this.plugin.settings.vaultLocation) ? "" : "none";
+    };
+    showHttpWarn();
+
     new Setting(containerEl)
       .setName("Vault location")
       .setDesc("The vault location from your Obsyncian server, e.g. https://sync.example.com/v/<vault id>.")
       .addText((t) =>
         t.setValue(this.plugin.settings.vaultLocation).onChange(async (v) => {
           this.plugin.settings.vaultLocation = v.trim();
+          showHttpWarn();
           await this.plugin.saveSettings();
         })
       );

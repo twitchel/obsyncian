@@ -37,17 +37,14 @@ export function settingsError(settings: ObsyncianSettings): string | null {
   try {
     u = new URL(location);
   } catch {
-    return "Vault location must be a full https:// URL, e.g. https://sync.example.com/v/<vault id>.";
+    return "Vault location must be a full URL, e.g. https://sync.example.com/v/<vault id>.";
   }
   if (u.protocol !== "http:" && u.protocol !== "https:") {
-    return "Vault location must be a full https:// URL, e.g. https://sync.example.com/v/<vault id>.";
+    return "Vault location must be a full URL, e.g. https://sync.example.com/v/<vault id>.";
   }
   // Fixed message: never echo the value, it holds a secret.
   if (u.username || u.password) {
     return "Vault location must not contain a user name or password.";
-  }
-  if (u.protocol === "http:" && !isLoopback(u)) {
-    return "Vault location must use https:// unless the server is on localhost.";
   }
   if (!parseLocation(location)) {
     return "Vault location must end in /v/<vault id>, as the server portal shows it.";
@@ -72,7 +69,18 @@ function parseLocation(location: string): { origin: string; vaultId: string } | 
   return { origin: u.origin, vaultId: m[1] };
 }
 
-// Loopback (localhost / 127.0.0.1 / ::1) may use http so local dev is friction-free.
+// True for plain http to a non-loopback host. Advisory only: the UI warns, and
+// settingsError still accepts it.
+export function isInsecureRemote(location: string): boolean {
+  let u: URL;
+  try {
+    u = new URL(location.trim());
+  } catch {
+    return false;
+  }
+  return u.protocol === "http:" && !isLoopback(u);
+}
+
 function isLoopback(u: URL): boolean {
   // URL.hostname keeps the brackets on an IPv6 literal ("[::1]"), so strip them.
   const host = u.hostname.replace(/^\[|\]$/g, "");
