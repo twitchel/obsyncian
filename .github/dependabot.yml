@@ -4,7 +4,21 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    ignore:
+      # Tracks the Node major in Obsidian's Electron, not the latest Node.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
+    groups:
+      eslint:
+        patterns:
+          - "eslint"
+          - "@eslint/js"
+          - "typescript-eslint"
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+    groups:
+      github-actions:
+        patterns:
+          - "*"
