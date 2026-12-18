@@ -55,6 +55,11 @@ export function settingsError(settings: ObsyncianSettings): string | null {
   return null;
 }
 
+// The vault id of a valid location, or null.
+export function vaultIdFor(location: string): string | null {
+  return parseLocation(location)?.vaultId ?? null;
+}
+
 // Origin and vault id of a location whose path is exactly /v/<id> (one optional
 // trailing slash). Null for anything else, including ids outside the opaque set.
 function parseLocation(location: string): { origin: string; vaultId: string } | null {
