@@ -13,7 +13,7 @@ function describeConnectionError(e: unknown): string {
     case 403:
       return "The server rejected the access token. It may be revoked or rotated. Get a new token from the vault page in the obsyncian-server web UI.";
     case 404:
-      return "Vault not found on the server";
+      return "The server cannot find the vault. Check the vault location.";
     default:
       if (typeof status === "number" && status >= 500) {
         return `Server error (HTTP ${status}).`;
@@ -21,11 +21,13 @@ function describeConnectionError(e: unknown): string {
       if (typeof status === "number") {
         return `Request rejected (HTTP ${status}).`;
       }
-      return "Could not reach the server — check the Server URL and your connection.";
+      return "Could not reach the server. Check the vault location and your connection.";
   }
 }
 
-// Retrying cannot fix these: the credential or the vault is wrong.
+const STATUS_BY_ERROR: Record<string, number> = { unauthorized: 401, forbidden: 403, not_found: 404 };
+
+// Retrying cannot fix these: the access token or the vault location is wrong.
 function isFatal(e: unknown): boolean {
   const status = (e as { status?: number } | null)?.status;
   return status === 401 || status === 403 || status === 404;
@@ -79,7 +81,11 @@ export class Replicator {
 
   async testConnection(): Promise<{ ok: boolean; error?: string }> {
     try {
-      await this.remote.info();
+      // PouchDB resolves with {error} on 401/403/404 instead of rejecting.
+      const info = (await this.remote.info()) as { error?: string };
+      if (info?.error) {
+        return { ok: false, error: describeConnectionError({ status: STATUS_BY_ERROR[info.error] }) };
+      }
       return { ok: true };
     } catch (e) {
       return { ok: false, error: describeConnectionError(e) };

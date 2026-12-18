@@ -49,6 +49,29 @@ describe("Replicator", () => {
     expect((await rep.testConnection()).error).toMatch(/access token/i);
   });
 
+  // PouchDB resolves info() with {error} on 401/403/404 instead of rejecting.
+  it.each([
+    ["unauthorized", /access token/i],
+    ["forbidden", /access token/i],
+    ["not_found", /vault location/i],
+  ])("testConnection fails when info() resolves with %s", async (error, expected) => {
+    const resolved = {
+      info: async () => ({ error, reason: "x", status: 0 }),
+    } as unknown as PouchDB.Database;
+    const result = await new Replicator(createMemoryPouch(), resolved).testConnection();
+    expect(result.ok).toBe(false);
+    expect(result.error).toMatch(expected);
+  });
+
+  it("testConnection fails with a generic message for another resolved error", async () => {
+    const resolved = {
+      info: async () => ({ error: "boom", reason: "x" }),
+    } as unknown as PouchDB.Database;
+    const result = await new Replicator(createMemoryPouch(), resolved).testConnection();
+    expect(result.ok).toBe(false);
+    expect(result.error).toBeDefined();
+  });
+
   it("live-syncs a doc from remote to local", async () => {
     const localPouch = createMemoryPouch();
     const remotePouch = createMemoryPouch();
@@ -111,14 +134,14 @@ describe("Replicator", () => {
       expect(last[1]).toBe(
         "The server rejected the access token. It may be revoked or rotated. Get a new token from the vault page in the obsyncian-server web UI."
       );
-      expect(last[1]).not.toMatch(/password/i);
+      expect(last[1]).not.toMatch(/username|password|credential|vault id|server url/i);
     });
 
     it("stops sync and emits fatal on 404", () => {
       const t = start();
       t.fire("error", Object.assign(new Error("x"), { status: 404 }));
       expect(t.handle.cancelled).toBe(true);
-      expect(t.events[t.events.length - 1]).toEqual(["fatal", "Vault not found on the server"]);
+      expect(t.events[t.events.length - 1]).toEqual(["fatal", "The server cannot find the vault. Check the vault location."]);
     });
 
     it("keeps retrying on 502", () => {
