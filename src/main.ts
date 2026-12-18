@@ -1,5 +1,5 @@
 // src/main.ts
-import { Plugin, TAbstractFile, TFile, TFolder } from "obsidian";
+import { Notice, Plugin, TAbstractFile, TFile, TFolder } from "obsidian";
 import { DEFAULT_SETTINGS, ObsyncianSettings, settingsError } from "./settings";
 import { ObsyncianSettingTab } from "./SettingsTab";
 import { createLocalPouch, createRemotePouch } from "./db/createPouch";
@@ -11,6 +11,7 @@ import { VaultEntryKind, VaultWatcher } from "./vault/VaultWatcher";
 import { VaultWriter } from "./vault/VaultWriter";
 import { Reconciler } from "./sync/Reconciler";
 import { reconcileSafely } from "./sync/reconcileSafely";
+import { scrubError } from "./errors";
 import { StatusBar } from "./ui/StatusBar";
 
 function kindOf(f: TAbstractFile): VaultEntryKind {
@@ -33,7 +34,14 @@ export default class ObsyncianPlugin extends Plugin {
     await this.loadSettings();
     this.addSettingTab(new ObsyncianSettingTab(this.app, this));
 
-    this.statusBar = new StatusBar(this.addStatusBarItem());
+    const item = this.addStatusBarItem();
+    this.statusBar = new StatusBar(
+      {
+        setText: (t) => item.setText(t),
+        setTooltip: (t) => (t ? item.setAttr("aria-label", t) : item.removeAttribute("aria-label")),
+      },
+      (m) => new Notice(`Obsyncian: ${m}`)
+    );
     this.statusBar.update("idle");
 
     this.localPouch = createLocalPouch(this.localDbName());
@@ -110,9 +118,13 @@ export default class ObsyncianPlugin extends Plugin {
   }
 
   private reportFailure(e: unknown): void {
-    // PouchDB/vault errors carry no credential, but never interpolate settings.
-    console.error("Obsyncian: sync operation failed", e);
-    this.statusBar.update("error");
+    const detail = scrubError(e, this.secrets());
+    console.error(`Obsyncian: sync operation failed: ${detail}`);
+    this.statusBar.update("error", detail);
+  }
+
+  private secrets(): string[] {
+    return [this.settings.accessToken];
   }
 
   // `appId` exists at runtime but is absent from the published typings.
@@ -134,7 +146,7 @@ export default class ObsyncianPlugin extends Plugin {
     const remote = createRemotePouch(this.settings);
     this.replicator = new Replicator(localPouch, remote);
     this.unsubscribers.push(
-      this.replicator.onStatus((s) => this.statusBar.update(s))
+      this.replicator.onStatus((s, d) => this.statusBar.update(s, d))
     );
     this.replicator.start();
   }
