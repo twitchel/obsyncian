@@ -14,6 +14,7 @@ import { Reconciler } from "./sync/Reconciler";
 import { reconcileSafely } from "./sync/reconcileSafely";
 import { scrubError } from "./errors";
 import { StatusBar } from "./ui/StatusBar";
+import { handleSetupLink } from "./setup/handleSetupLink";
 
 function kindOf(f: TAbstractFile): VaultEntryKind {
   return f instanceof TFolder ? "folder" : "file";
@@ -35,6 +36,9 @@ export default class ObsyncianPlugin extends Plugin {
   async onload(): Promise<void> {
     await this.loadSettings();
     this.addSettingTab(new ObsyncianSettingTab(this.app, this));
+    this.registerObsidianProtocolHandler("obsyncian-setup", (params) =>
+      handleSetupLink(this, params)
+    );
 
     const item = this.addStatusBarItem();
     this.statusBar = new StatusBar(
