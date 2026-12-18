@@ -3,6 +3,7 @@ import { describe, it, expect } from "vitest";
 import { Replicator } from "../../src/db/Replicator";
 import { LocalDatabase } from "../../src/db/LocalDatabase";
 import { makeNoteDoc } from "../../src/model/FileDoc";
+import type { SyncStatus } from "../../src/db/Replicator";
 import { createMemoryPouch } from "../helpers/pouch";
 
 async function waitFor(fn: () => Promise<boolean>, timeoutMs = 3000): Promise<void> {
@@ -45,7 +46,7 @@ describe("Replicator", () => {
       },
     } as unknown as PouchDB.Database;
     const rep = new Replicator(createMemoryPouch(), unauthorized);
-    expect((await rep.testConnection()).error).toMatch(/credential|username|password/i);
+    expect((await rep.testConnection()).error).toMatch(/access token/i);
   });
 
   it("live-syncs a doc from remote to local", async () => {
@@ -72,5 +73,74 @@ describe("Replicator", () => {
     rep.stop();
     expect(statuses).toContain("connecting");
     expect(statuses).toContain("idle");
+  });
+
+  describe("fatal and transient errors", () => {
+    // A stand-in for PouchDB's sync handle: records cancel() and lets a test fire events.
+    function fakeSync() {
+      const listeners = new Map<string, (arg?: unknown) => void>();
+      const handle = {
+        cancelled: false,
+        on(ev: string, cb: (arg?: unknown) => void) {
+          listeners.set(ev, cb);
+          return handle;
+        },
+        cancel() {
+          handle.cancelled = true;
+        },
+      };
+      const local = { sync: () => handle } as unknown as PouchDB.Database;
+      return { handle, local, fire: (ev: string, arg?: unknown) => listeners.get(ev)?.(arg) };
+    }
+
+    function start() {
+      const f = fakeSync();
+      const events: Array<[SyncStatus, string | undefined]> = [];
+      const rep = new Replicator(f.local, createMemoryPouch());
+      rep.onStatus((s, d) => events.push([s, d]));
+      rep.start();
+      return { ...f, events, rep };
+    }
+
+    it.each([401, 403])("stops sync and emits fatal on %i", (status) => {
+      const t = start();
+      t.fire("paused", Object.assign(new Error("x"), { status }));
+      expect(t.handle.cancelled).toBe(true);
+      const last = t.events[t.events.length - 1];
+      expect(last[0]).toBe("fatal");
+      expect(last[1]).toBe(
+        "The server rejected the access token. It may be revoked or rotated. Get a new token from the vault page in the obsyncian-server web UI."
+      );
+      expect(last[1]).not.toMatch(/password/i);
+    });
+
+    it("stops sync and emits fatal on 404", () => {
+      const t = start();
+      t.fire("error", Object.assign(new Error("x"), { status: 404 }));
+      expect(t.handle.cancelled).toBe(true);
+      expect(t.events[t.events.length - 1]).toEqual(["fatal", "Vault not found on the server"]);
+    });
+
+    it("keeps retrying on 502", () => {
+      const t = start();
+      t.fire("paused", Object.assign(new Error("x"), { status: 502 }));
+      expect(t.handle.cancelled).toBe(false);
+      expect(t.events[t.events.length - 1]).toEqual(["error", "Server error (HTTP 502)."]);
+    });
+
+    it("keeps retrying on a network error", () => {
+      const t = start();
+      t.fire("paused", new Error("failed to fetch"));
+      expect(t.handle.cancelled).toBe(false);
+      expect(t.events[t.events.length - 1][0]).toBe("error");
+    });
+
+    it("can start again after a fatal stop", () => {
+      const t = start();
+      t.fire("error", Object.assign(new Error("x"), { status: 401 }));
+      t.handle.cancelled = false;
+      t.rep.start();
+      expect(t.events.filter(([s]) => s === "connecting")).toHaveLength(2);
+    });
   });
 });

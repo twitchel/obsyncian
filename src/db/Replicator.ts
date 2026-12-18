@@ -1,19 +1,19 @@
 // src/db/Replicator.ts
 import type PouchDB from "pouchdb-core";
 
-export type SyncStatus = "idle" | "connecting" | "active" | "paused" | "error";
+export type SyncStatus = "idle" | "connecting" | "active" | "paused" | "error" | "fatal";
 
 // Transport and PouchDB errors embed the request URL and sometimes its headers.
 // Map to a fixed message so nothing reaches the UI that could carry the
-// credential or the endpoint; the raw error still goes to the console.
+// credential or the endpoint.
 function describeConnectionError(e: unknown): string {
   const status = (e as { status?: number } | null)?.status;
   switch (status) {
     case 401:
     case 403:
-      return "Authentication failed — check the sync username and password.";
+      return "The server rejected the access token. It may be revoked or rotated. Get a new token from the vault page in the obsyncian-server web UI.";
     case 404:
-      return "Vault not found on the server — check the Vault ID.";
+      return "Vault not found on the server";
     default:
       if (typeof status === "number" && status >= 500) {
         return `Server error (HTTP ${status}).`;
@@ -23,6 +23,12 @@ function describeConnectionError(e: unknown): string {
       }
       return "Could not reach the server — check the Server URL and your connection.";
   }
+}
+
+// Retrying cannot fix these: the credential or the vault is wrong.
+function isFatal(e: unknown): boolean {
+  const status = (e as { status?: number } | null)?.status;
+  return status === 401 || status === 403 || status === 404;
 }
 
 export class Replicator {
@@ -47,10 +53,22 @@ export class Replicator {
       .sync(this.remote, { live: true, retry: true })
       .on("active", () => this.emit("active"))
       .on("paused", (err?: unknown) =>
-        err ? this.emit("error", describeConnectionError(err)) : this.emit("paused")
+        err ? this.fail(err) : this.emit("paused")
       )
       .on("denied", (err: unknown) => this.emit("error", describeConnectionError(err)))
-      .on("error", (err: unknown) => this.emit("error", describeConnectionError(err)));
+      .on("error", (err: unknown) => this.fail(err));
+  }
+
+  // Fatal errors cancel the sync; others stay in PouchDB's retry with backoff.
+  private fail(err: unknown): void {
+    const detail = describeConnectionError(err);
+    if (isFatal(err)) {
+      this.handler?.cancel();
+      this.handler = null;
+      this.emit("fatal", detail);
+    } else {
+      this.emit("error", detail);
+    }
   }
 
   stop(): void {
