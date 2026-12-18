@@ -28,7 +28,7 @@
     "@types/pouchdb-adapter-memory": "^6.1.6",
     "@types/pouchdb-core": "^7.0.15",
     "@types/pouchdb-replication": "^6.4.7",
-    "builtin-modules": "^3.3.0",
+    "builtin-modules": "^5.5.0",
     "esbuild": "^0.28.2",
     "eslint": "^9.9.0",
     "obsidian": "^1.5.7",
