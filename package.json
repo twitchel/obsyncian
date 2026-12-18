@@ -39,6 +39,7 @@
     "vitest": "^4.1.11"
   },
   "dependencies": {
+    "events": "^3.3.0",
     "pouchdb-adapter-http": "^9.0.0",
     "pouchdb-adapter-idb": "^9.0.0",
     "pouchdb-core": "^9.0.0",

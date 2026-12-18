@@ -1,6 +1,6 @@
 # Obsyncian task runner. CI invokes ONLY these targets; use them locally too.
 .DEFAULT_GOAL := help
-.PHONY: help install lint typecheck test test-integration build security check ci version release-check release
+.PHONY: help install lint typecheck test test-integration build check-bundle security check ci version release-check release
 
 help: ## List available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
@@ -25,11 +25,14 @@ test-integration: ## Run integration tests (needs docker CouchDB / COUCH_URL)
 build: ## Produce the production bundle (main.js)
 	npm run build
 
+check-bundle: ## Fail if main.js requires a module absent on mobile
+	node scripts/check-bundle.mjs main.js
+
 security: ## Trivy filesystem scan (dependency vulns + secrets)
 	trivy fs --scanners vuln,secret --severity CRITICAL,HIGH \
 		--ignore-unfixed --exit-code 1 --ignorefile .trivyignore .
 
-check: lint typecheck test build ## Fast local/CI gate (no docker, no external tools)
+check: lint typecheck test build check-bundle ## Fast local/CI gate (no docker, no external tools)
 
 ci: check security ## Full pipeline gate (mirrors CI)
 
