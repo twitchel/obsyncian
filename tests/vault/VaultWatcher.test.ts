@@ -114,4 +114,26 @@ describe("VaultWatcher", () => {
     expect((await db.getFile("a.md"))?.deleted).toBe(true);
     expect((await db.getFile("b.md"))?.content).toBe("hello");
   });
+
+  // The dot-folder rule of normalizeVaultPath must hold in the vault -> DB direction too.
+  it("does not push notes under dot-folders", async () => {
+    const { db, adapter, watcher } = setup();
+    await adapter.write(".hidden/x.md", "secret");
+    await adapter.write("a/.b/y.md", "secret");
+    await watcher.onCreateOrModify(".hidden/x.md");
+    await watcher.onCreateOrModify("a/.b/y.md");
+    expect(await db.getFile(".hidden/x.md")).toBeNull();
+    expect(await db.getFile("a/.b/y.md")).toBeNull();
+  });
+
+  it("does not push a note renamed into a dot-folder, but still tombstones the old path", async () => {
+    const { db, adapter, watcher } = setup();
+    await adapter.write("a.md", "hello");
+    await watcher.onCreateOrModify("a.md");
+    await adapter.delete("a.md");
+    await adapter.write(".hidden/a.md", "hello");
+    await watcher.onRename("a.md", ".hidden/a.md", "file");
+    expect((await db.getFile("a.md"))?.deleted).toBe(true);
+    expect(await db.getFile(".hidden/a.md")).toBeNull();
+  });
 });

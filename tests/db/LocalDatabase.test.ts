@@ -93,4 +93,23 @@ describe("LocalDatabase", () => {
     unsub();
     expect(seen).toContain("a.md");
   });
+
+  it("onChange keeps several subscriptions and unsubscribes each on its own", async () => {
+    const db = new LocalDatabase(createMemoryPouch());
+    const first: string[] = [];
+    const second: string[] = [];
+    const unsubFirst = db.onChange((d) => first.push(d._id));
+    const unsubSecond = db.onChange((d) => second.push(d._id));
+    await db.putFile(makeNoteDoc("a.md", "hi", { mtime: 1, ctime: 1 }));
+    await new Promise((r) => setTimeout(r, 100));
+    expect(first).toContain("a.md");
+    expect(second).toContain("a.md");
+
+    unsubFirst();
+    await db.putFile(makeNoteDoc("b.md", "hi", { mtime: 1, ctime: 1 }));
+    await new Promise((r) => setTimeout(r, 100));
+    unsubSecond();
+    expect(first).not.toContain("b.md");
+    expect(second).toContain("b.md");
+  });
 });
