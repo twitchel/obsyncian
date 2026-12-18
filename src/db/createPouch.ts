@@ -5,7 +5,7 @@ import http from "pouchdb-adapter-http";
 import replication from "pouchdb-replication";
 import { ObsyncianSettings, remoteUrlFor } from "../settings";
 import { obsidianFetch } from "./obsidianFetch";
-import { authHeadersFor } from "./httpAuth";
+import { bearerFetch } from "./httpAuth";
 
 PouchDB.plugin(idb).plugin(http).plugin(replication);
 
@@ -19,15 +19,8 @@ export function createLocalPouch(name: string): PouchDB.Database {
 export function createRemotePouch(settings: ObsyncianSettings): PouchDB.Database {
   const url = remoteUrlFor(settings);
 
-  // Origin-scoped, auth-injecting fetch: attaches Basic auth only for requests to
-  // the configured server's origin, so the credential never leaks to another host.
-  const authedFetch = (input: string | Request, init?: RequestInit): Promise<Response> => {
-    const reqUrl = typeof input === "string" ? input : input.url;
-    const headers = new Headers(init?.headers as HeadersInit | undefined);
-    const extra = authHeadersFor(reqUrl, settings.vaultLocation, "", "");
-    for (const [k, v] of Object.entries(extra)) headers.set(k, v);
-    return obsidianFetch(input, { ...init, headers });
-  };
+  // Attaches the Bearer token only for requests to the vault location's origin.
+  const authedFetch = bearerFetch(obsidianFetch, settings.vaultLocation, settings.accessToken);
 
   const options = { skip_setup: true, fetch: authedFetch };
   // Cast: `fetch` is a valid PouchDB option but may be absent from the typings.
