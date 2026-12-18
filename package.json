@@ -21,7 +21,7 @@
   "author": "Daniel Jones",
   "license": "MIT",
   "devDependencies": {
-    "@eslint/js": "^9.9.0",
+    "@eslint/js": "^10.0.1",
     "@types/node": "^20.11.0",
     "@types/pouchdb-adapter-http": "^6.1.6",
     "@types/pouchdb-adapter-idb": "^6.1.7",
