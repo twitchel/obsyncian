@@ -37,25 +37,85 @@ tracking, and conflict detection. We build the Obsidian-specific glue on top
 ## Connection model
 
 The `obsyncian-server` Go app is the plugin's only backend. It exposes an
-authenticating reverse proxy at `<baseUrl>/db/<vaultId>` that speaks the CouchDB
+authenticating reverse proxy at `<BASE_URL>/v/<vaultId>` that speaks the CouchDB
 replication protocol transparently and forwards to a per-vault CouchDB database
 using a backend service account. From PouchDB's perspective this is an ordinary
 CouchDB endpoint, so no changes to the replication engine are needed — only how
 the remote URL and credentials are formed.
 
-Plugin settings are therefore **server-oriented, not CouchDB-oriented**:
+Plugin settings are therefore **server-oriented, not CouchDB-oriented**. There are
+two values:
 
-- **Server URL** — the `obsyncian-server` base URL, e.g. `https://sync.example.com`.
-- **Vault ID** — the opaque public vault id issued by the server (not a
-  human-chosen database name).
-- **Sync username / password** — the per-vault **sync credential** issued by the
-  server (not CouchDB admin credentials).
+- **Vault location** — `<BASE_URL>/v/<vaultId>`, e.g.
+  `https://sync.example.com/v/<vault id>`. The path must be exactly `/v/<id>`,
+  where the id uses only the opaque id characters. The value must not hold a user
+  name or password. The plugin keeps the origin and the `/v/<id>` path and drops
+  any query or fragment.
+- **Access token** — `obs_<credId>_<secret>`, the per-vault credential issued by
+  the server (not CouchDB admin credentials). The server shows it once.
 
-The remote replication URL is constructed as `<serverUrl>/db/<vaultId>` and
-authenticated with HTTP Basic using the sync credential. The plugin UI offers no
-way to point at a raw CouchDB instance; the `/db/` gateway convention is built in.
+The remote replication URL is the vault location. The plugin sends the token as
+`Authorization: Bearer <token>`. The plugin UI offers no way to point at a raw
+CouchDB instance. The plugin has no separate vault id setting: it takes the vault
+id from the location.
 
-Because the gateway's sync credential cannot create databases (vaults are
+Plain `http:` is accepted. When the host is not loopback, the settings tab shows a
+non-blocking warning (`isInsecureRemote`).
+
+The local PouchDB database is named `obsyncian-<appId>-<vaultId>`, so two vaults
+never share a local store. A change to the vault location needs an Obsidian
+reload, because the plugin keeps the local database open until then.
+
+### Two ways to connect
+
+The user gives the location and the token to the plugin in one of two ways. Both
+ways give the plugin the same two values, and sync is the same after that.
+
+**Way A: paste the location and the token (shipped).**
+
+1. The user copies the vault location and the access token from the server web UI.
+2. In Obsidian, the user opens Settings › Obsyncian and pastes the two values.
+3. The user clicks Test connection.
+
+**Way B: QR code or "Open in Obsidian" link (pending, plugin issue #13).**
+
+The server shows a QR code and an "Open in Obsidian" link. Both hold this URI:
+
+```
+obsidian://obsyncian-setup?v=1&location=<url-encoded location>&code=<setup code>
+```
+
+The link never carries the access token. It carries a single-use **setup code**.
+The plugin trades the code for the location and the token at the server, then runs
+Test connection. The plugin registers the action with
+`registerObsidianProtocolHandler("obsyncian-setup", …)`.
+
+| Part | Value |
+| --- | --- |
+| Scheme | `obsidian://` |
+| Action | `obsyncian-setup` |
+| `v` | `1`, the format version. The plugin rejects an unknown `v`. |
+| `location` | The vault location, encoded with `encodeURIComponent`. |
+| `code` | The setup code. |
+
+- The plugin rejects a URI where `location` or `code` is missing or empty.
+- The plugin shows a confirm modal that names the server host. It sends nothing
+  until the user confirms. If a setup exists, the modal warns that confirm
+  replaces it.
+- On confirm, the plugin sends `POST <location origin>/api/setup/redeem` with
+  `{ "code": "…" }`. The server answers `{ location, token, label }`. The plugin
+  rejects the answer if its `location` differs from the location in the link.
+- The URI has no vault name parameter: Obsidian runs the action in the vault that
+  it opens.
+
+**The URI is a contract between two repos.** The "Plugin connection" section of
+`docs/superpowers/specs/2026-07-16-obsyncian-server-design.md` in
+`twitchel/obsyncian-server` owns it. The setup code design is in
+`docs/superpowers/specs/2026-12-18-setup-codes-design.md` in that repo. A change
+to the action name or to a parameter breaks the other repo. Change both repos
+together. A new format gets a new `v`.
+
+Because the gateway's access token cannot create databases (vaults are
 admin-provisioned server-side), the remote PouchDB is opened with
 `skip_setup: true` so PouchDB never attempts to probe-create the database.
 
@@ -74,10 +134,12 @@ LiveSync operates.) PouchDB replication uses long-poll `_changes`, which
 is supplied, `pouchdb-adapter-http` does not reliably apply its own `auth` option,
 so relying on it risks sending *unauthenticated* requests (which fail closed at the
 gateway with 401, but still break sync). The wrapper therefore builds the
-`Authorization: Basic …` header itself from the configured sync credential. To
-avoid ever leaking the credential to an unintended host, the wrapper attaches that
-header **only when the request's origin matches the configured `Server URL`
-origin**; requests to any other origin are sent without it.
+`Authorization: Bearer <token>` header itself from the configured access token.
+The wrapper removes any `Authorization` header that the request already has. To
+avoid ever leaking the token to an unintended host, the wrapper attaches the new
+header **only when the request's origin matches the vault location's origin**;
+requests to any other origin are sent without it. All requests go through
+`requestUrl`.
 
 **Redirect caveat.** `requestUrl` follows HTTP redirects internally (Electron
 `net`), and those hops are not visible to our wrapper, so a cross-origin redirect
@@ -86,6 +148,13 @@ plugin only ever talks to a trusted, same-origin `obsyncian-server` gateway (a
 reverse proxy that does not issue cross-origin redirects), residual risk is low;
 the implementation includes a verification step characterizing `requestUrl`'s
 redirect behavior, and this is documented rather than silently assumed.
+
+## Mobile
+
+The plugin runs on Obsidian mobile (`isDesktopOnly` is false). The bundle must
+`require` only `obsidian`, because Node modules are absent on mobile. `make
+check-bundle` fails the build when `main.js` requires anything else. Version 0.1.1
+works on Android.
 
 ## CouchDB boundary (production vs. tests)
 
@@ -135,7 +204,7 @@ obsyncian/
 ├── src/
 │   ├── main.ts              # Plugin entry: lifecycle, wiring, commands
 │   ├── settings.ts          # Settings data model + defaults
-│   ├── SettingsTab.ts       # Settings UI (server URL, vault id, sync credential, toggles)
+│   ├── SettingsTab.ts       # Settings UI (vault location, access token, toggles)
 │   ├── db/
 │   │   ├── LocalDatabase.ts # PouchDB instance, doc CRUD, changes feed
 │   │   ├── Replicator.ts    # live sync({live,retry}) to the gateway, status events
@@ -224,9 +293,13 @@ PouchDB surfaces conflicts as multiple leaf revisions.
 - **Connectivity:** live `sync` uses `{ retry: true }` so drops auto-reconnect
   with backoff. `Replicator` emits `connected`/`paused`/`error` states, surfaced
   in the status bar — never a silent stall.
-- **Auth/config errors:** invalid server URL / vault id / sync credential reported
+- **Auth/config errors:** an invalid vault location or access token is reported
   clearly via a "Test connection" button in settings and in the status bar, not
-  swallowed.
+  swallowed. A 401 or 403 stops sync with a fatal status and the message "The
+  server rejected the access token". A 404 stops sync with a fatal status and the
+  message "The server cannot find the vault. Check the vault location". Other
+  errors stay in PouchDB's retry with backoff. Test connection maps the same
+  errors to access-token and vault-location messages.
 - **Decryption failures:** hard error for the affected doc — not written to the
   vault; logged and flagged. Prevents corrupting notes with wrong-passphrase data.
 - **Startup safety:** on first load, run an initial reconciliation pass (compare
@@ -260,29 +333,30 @@ trust boundaries are treated explicitly:
   normalization is a backstop, not the primary gate — we never rely on it
   implicitly. Rejected documents are dropped and logged, never written.
 
-- **Sync credentials are stored at rest in plaintext (documented, revocable).**
+- **The access token is stored at rest in plaintext (documented, revocable).**
   Obsidian persists plugin settings via `saveData()` to
-  `.obsidian/plugins/obsyncian/data.json`; the per-vault sync username/password
-  live there unencrypted. This matters because a sync plugin's users often also
+  `.obsidian/plugins/obsyncian/data.json`; the vault location and the access
+  token live there unencrypted. This matters because a sync plugin's users often also
   sync `.obsidian/` (git, Dropbox, iCloud, another plugin), which would carry the
-  credential along. We deliberately do **not** encrypt it with a user passphrase:
-  the credential must be available unattended at every startup to auto-start sync,
+  token along. We deliberately do **not** encrypt it with a user passphrase:
+  the token must be available unattended at every startup to auto-start sync,
   so the decryption key would have to live locally too — encryption theater that
-  also breaks the zero-friction UX. Instead we rely on the credential's server-side
+  also breaks the zero-friction UX. Instead we rely on the token's server-side
   properties — it is **per-vault, hashed server-side, and revocable/rotatable**
-  (see `obsyncian-server`) — so leakage is *recoverable* (rotate the credential)
+  (see `obsyncian-server`) — so leakage is *recoverable* (rotate the token)
   rather than catastrophic. The settings UI and README warn about the plaintext
   storage and recommend excluding `.obsidian/plugins/obsyncian/data.json` from any
   external sync. Errors surfaced to the UI/log are scrubbed so they never echo the
-  credential.
+  token.
 
-- **Transport: HTTPS is expected; cleartext is warned.** HTTP Basic sends the
-  credential on every request, so plaintext transport would expose it. The settings
-  UI warns when `Server URL` uses `http:` for a non-loopback host (`localhost` /
+- **Transport: HTTPS is expected; cleartext is warned.** The Bearer header
+  carries the token on every request, so plaintext transport would expose it. Plain
+  `http:` is accepted. The settings UI shows a non-blocking warning when the vault
+  location uses `http:` for a non-loopback host (`localhost` /
   `127.0.0.1` / `[::1]` are exempt so local dev over HTTP is friction-free). The
-  credential-injecting fetch wrapper is origin-scoped (see "CORS / requestUrl
-  fetch") so the credential is never attached to a host other than the configured
-  server. `requestUrl` performs normal TLS certificate validation.
+  token-injecting fetch wrapper is origin-scoped (see "CORS / requestUrl
+  fetch") so the token is never attached to a host other than the vault
+  location's host. `requestUrl` performs normal TLS certificate validation.
 
 ## Testing strategy
 
@@ -324,6 +398,10 @@ directly; only the integration suite does, via injection.
 Each milestone is independently testable and leaves the plugin in a working state.
 
 ## Release phasing
+
+A release has these steps. Run `make version BUMP=...` to update `manifest.json`,
+`package.json` and `versions.json` together. Merge the change to `main`. Push a
+bare `X.Y.Z` tag. Users install the release with BRAT.
 
 - **Initial release (v0.1, notes-only):** milestones 1–3 — live bidirectional
   sync of markdown notes via the gateway, with loop suppression and basic
