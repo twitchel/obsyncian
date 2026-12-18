@@ -1,6 +1,6 @@
 # Obsyncian task runner. CI invokes ONLY these targets; use them locally too.
 .DEFAULT_GOAL := help
-.PHONY: help install lint typecheck test test-integration build security check ci
+.PHONY: help install lint typecheck test test-integration build security check ci version release-check release
 
 help: ## List available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
@@ -32,3 +32,15 @@ security: ## Trivy filesystem scan (dependency vulns + secrets)
 check: lint typecheck test build ## Fast local/CI gate (no docker, no external tools)
 
 ci: check security ## Full pipeline gate (mirrors CI)
+
+version: ## Bump manifest/package/versions.json: make version BUMP=patch|minor|major|X.Y.Z
+	@test -n "$(BUMP)" || { echo "usage: make version BUMP=patch|minor|major|X.Y.Z"; exit 1; }
+	node scripts/version.mjs $(BUMP)
+
+release-check: ## Verify the version files match a tag: make release-check TAG=X.Y.Z
+	@test -n "$(TAG)" || { echo "usage: make release-check TAG=X.Y.Z"; exit 1; }
+	node scripts/version.mjs --check $(TAG)
+
+release: release-check ci ## Create the GitHub release for TAG (CI runs this; needs gh and GH_TOKEN)
+	gh release create "$(TAG)" --title "$(TAG)" --verify-tag --generate-notes \
+		main.js manifest.json $(wildcard styles.css)

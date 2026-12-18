@@ -6,6 +6,22 @@ Obsyncian embeds PouchDB in the plugin as a local mirror of your vault and
 replicates it continuously against an [`obsyncian-server`](https://github.com/twitchel/obsyncian-server)
 gateway. v0.1 syncs markdown notes only.
 
+## Install
+
+Releases attach `main.js`, `manifest.json` and `styles.css` (when present).
+
+With BRAT:
+
+1. Install the BRAT plugin and open its settings.
+2. Choose **Add beta plugin** and enter `twitchel/obsyncian`.
+3. Enable Obsyncian in Settings → Community plugins.
+
+By hand:
+
+1. Download `main.js` and `manifest.json` from the latest release.
+2. Put them in `<vault>/.obsidian/plugins/obsyncian/`.
+3. Reload Obsidian and enable Obsyncian.
+
 ## Setup
 
 1. Provision a vault on your Obsyncian server and note its **vault id** and the
@@ -48,3 +64,14 @@ make check      # lint + typecheck + test + build
 make test       # unit tests (network-free)
 make test-integration   # needs a local CouchDB (docker compose up -d)
 ```
+
+## Releases
+
+1. Run `make version BUMP=patch` (or `minor`, `major`, or an exact `X.Y.Z`).
+   This updates `manifest.json`, `package.json` and `versions.json` together.
+2. Commit the change and merge it to `main`.
+3. Tag the merge commit with the bare version and push the tag:
+   `git tag 0.1.1 && git push origin 0.1.1`.
+
+The Release workflow checks that the files match the tag, runs `make ci`,
+and creates the GitHub release.
