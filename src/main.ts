@@ -1,6 +1,7 @@
 // src/main.ts
 import { Notice, Plugin, TAbstractFile, TFile, TFolder } from "obsidian";
 import { DEFAULT_SETTINGS, ObsyncianSettings, settingsError } from "./settings";
+import { localDbName } from "./db/localDbName";
 import { ObsyncianSettingTab } from "./SettingsTab";
 import { createLocalPouch, createRemotePouch } from "./db/createPouch";
 import { LocalDatabase } from "./db/LocalDatabase";
@@ -22,7 +23,8 @@ export default class ObsyncianPlugin extends Plugin {
   settings!: ObsyncianSettings;
 
   // The one local handle: LocalDatabase and every replicator share it.
-  private localPouch!: PouchDB.Database;
+  private localPouch: PouchDB.Database | null = null;
+  private localPouchName: string | null = null;
   private localDb!: LocalDatabase;
   private replicator: Replicator | null = null;
   private statusBar!: StatusBar;
@@ -44,7 +46,14 @@ export default class ObsyncianPlugin extends Plugin {
     );
     this.statusBar.update("idle");
 
-    this.localPouch = createLocalPouch(this.localDbName());
+    // Without a vault id (or app id) no safe local DB name exists, so nothing
+    // is wired. Setting the vault location needs a plugin reload (see restartSync).
+    this.localPouchName = this.currentDbName();
+    if (!this.localPouchName) {
+      this.statusBar.update("idle");
+      return;
+    }
+    this.localPouch = createLocalPouch(this.localPouchName);
     this.localDb = new LocalDatabase(this.localPouch);
 
     const adapter = new ObsidianVaultAdapter(this.app.vault);
@@ -100,7 +109,7 @@ export default class ObsyncianPlugin extends Plugin {
         })
       );
 
-      this.startSync(this.localPouch);
+      this.startSync(this.localPouch!);
     });
   }
 
@@ -108,7 +117,7 @@ export default class ObsyncianPlugin extends Plugin {
     this.stopSync();
     for (const u of this.unsubscribers) u();
     this.unsubscribers = [];
-    void this.localPouch.close();
+    void this.localPouch?.close();
   }
 
   // Surface a background failure instead of letting it vanish into an unhandled
@@ -128,9 +137,9 @@ export default class ObsyncianPlugin extends Plugin {
   }
 
   // `appId` exists at runtime but is absent from the published typings.
-  private localDbName(): string {
+  private currentDbName(): string | null {
     const appId = (this.app as unknown as { appId?: string }).appId;
-    return `obsyncian-${appId ?? "vault"}`;
+    return localDbName(appId, this.settings.vaultLocation);
   }
 
   private startSync(localPouch: PouchDB.Database): void {
@@ -158,6 +167,12 @@ export default class ObsyncianPlugin extends Plugin {
 
   restartSync(): void {
     this.stopSync();
+    // The local DB is bound to one server vault. Replicating it to another
+    // vault would copy this vault's notes there, so require a reload instead.
+    if (!this.localPouch || this.currentDbName() !== this.localPouchName) {
+      this.statusBar.update("error", "Reload Obsidian to use this vault location.");
+      return;
+    }
     this.startSync(this.localPouch);
   }
 
