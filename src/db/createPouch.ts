@@ -24,7 +24,7 @@ export function createRemotePouch(settings: ObsyncianSettings): PouchDB.Database
   const authedFetch = (input: string | Request, init?: RequestInit): Promise<Response> => {
     const reqUrl = typeof input === "string" ? input : input.url;
     const headers = new Headers(init?.headers as HeadersInit | undefined);
-    const extra = authHeadersFor(reqUrl, settings.serverUrl, settings.syncUsername, settings.syncPassword);
+    const extra = authHeadersFor(reqUrl, settings.vaultLocation, "", "");
     for (const [k, v] of Object.entries(extra)) headers.set(k, v);
     return obsidianFetch(input, { ...init, headers });
   };

@@ -1,81 +1,80 @@
 // src/settings.ts
 export interface ObsyncianSettings {
-  serverUrl: string; // obsyncian-server base URL, e.g. https://sync.example.com
-  vaultId: string; // opaque vault id issued by the server
-  syncUsername: string; // issued sync credential (username)
-  syncPassword: string; // issued sync credential (password)
+  vaultLocation: string; // <BASE_URL>/v/<vaultId>, copied from the server portal
+  accessToken: string; // obs_<credId>_<secret>, shown once by the server portal
 }
 
 export const DEFAULT_SETTINGS: ObsyncianSettings = {
-  serverUrl: "",
-  vaultId: "",
-  syncUsername: "",
-  syncPassword: "",
+  vaultLocation: "",
+  accessToken: "",
 };
-
-// The remote replication endpoint is the obsyncian-server gateway, never CouchDB.
-// Any userinfo in the configured URL is dropped: it would otherwise become part
-// of the PouchDB database name and could be echoed back in an error Notice,
-// which the spec forbids. Credentials travel only via the injected auth header.
-export function remoteUrlFor(settings: ObsyncianSettings): string {
-  const base = stripUserinfo(settings.serverUrl).replace(/\/+$/, "");
-  // Encoded, not interpolated raw: a "/" or ".." in the id would otherwise
-  // climb out of the gateway path (".../db/../_all_dbs" -> ".../_all_dbs").
-  return `${base}/db/${encodeURIComponent(settings.vaultId)}`;
-}
 
 // Vault ids are opaque tokens issued by the server; anything outside this set
 // is either a typo or an attempt to reshape the gateway URL.
 const VAULT_ID_PATTERN = /^[A-Za-z0-9._~-]+$/;
+const ACCESS_TOKEN_PATTERN = /^obs_[A-Za-z0-9]+_[A-Za-z0-9_-]+$/;
+
+// The remote replication endpoint is the obsyncian-server gateway, never CouchDB.
+// The result keeps the origin and the /v/<id> path only. Userinfo, query and
+// fragment are dropped: userinfo would become part of the PouchDB database name
+// and could be echoed back in an error Notice, which the spec forbids.
+// Call settingsError first; an unvalidated value is returned unchanged.
+export function remoteUrlFor(settings: ObsyncianSettings): string {
+  const parsed = parseLocation(settings.vaultLocation);
+  if (!parsed) return settings.vaultLocation;
+  return `${parsed.origin}/v/${parsed.vaultId}`;
+}
 
 // Why a configuration error, not a silent fallback: PouchDB treats a name that
 // is not an absolute http(s) URL as a LOCAL database, so a bare host would make
 // "Test connection" succeed against a local store without reaching any gateway.
 export function settingsError(settings: ObsyncianSettings): string | null {
-  if (!settings.serverUrl.trim()) return "Server URL is not set.";
-  if (!settings.vaultId.trim()) return "Vault ID is not set.";
-  if (!VAULT_ID_PATTERN.test(settings.vaultId)) {
-    return "Vault ID must be the opaque id issued by your server (letters, digits, . _ ~ -).";
-  }
+  const location = settings.vaultLocation.trim();
+  if (!location) return "Vault location is not set.";
+  if (!settings.accessToken.trim()) return "Access token is not set.";
 
   let u: URL;
   try {
-    u = new URL(settings.serverUrl);
+    u = new URL(location);
   } catch {
-    return "Server URL must be a full http:// or https:// URL.";
+    return "Vault location must be a full https:// URL, e.g. https://sync.example.com/v/<vault id>.";
   }
   if (u.protocol !== "http:" && u.protocol !== "https:") {
-    return "Server URL must be a full http:// or https:// URL.";
+    return "Vault location must be a full https:// URL, e.g. https://sync.example.com/v/<vault id>.";
+  }
+  // Fixed message: never echo the value, it holds a secret.
+  if (u.username || u.password) {
+    return "Vault location must not contain a user name or password.";
+  }
+  if (u.protocol === "http:" && !isLoopback(u)) {
+    return "Vault location must use https:// unless the server is on localhost.";
+  }
+  if (!parseLocation(location)) {
+    return "Vault location must end in /v/<vault id>, as the server portal shows it.";
+  }
+  if (!ACCESS_TOKEN_PATTERN.test(settings.accessToken)) {
+    return "Access token must look like obs_<id>_<secret>, as the server portal shows it.";
   }
   return null;
 }
 
-function stripUserinfo(serverUrl: string): string {
-  try {
-    const u = new URL(serverUrl);
-    if (!u.username && !u.password) return serverUrl;
-    u.username = "";
-    u.password = "";
-    return u.toString();
-  } catch {
-    return serverUrl;
-  }
-}
-
-// True when the server URL would send HTTP Basic over cleartext to a non-loopback
-// host. Loopback (localhost / 127.0.0.1 / ::1) is exempt so local dev over http is
-// friction-free. Empty/unparseable input is not flagged here (handled elsewhere).
-export function isInsecureServerUrl(serverUrl: string): boolean {
+// Origin and vault id of a location whose path is exactly /v/<id> (one optional
+// trailing slash). Null for anything else, including ids outside the opaque set.
+function parseLocation(location: string): { origin: string; vaultId: string } | null {
   let u: URL;
   try {
-    u = new URL(serverUrl);
+    u = new URL(location.trim());
   } catch {
-    return false;
+    return null;
   }
-  if (u.protocol !== "http:") return false;
-  // URL.hostname keeps the brackets on an IPv6 literal ("[::1]"), so strip them
-  // before comparing against the loopback names.
+  const m = /^\/v\/([^/]+)\/?$/.exec(u.pathname);
+  if (!m || !VAULT_ID_PATTERN.test(m[1]) || m[1] === "." || m[1] === "..") return null;
+  return { origin: u.origin, vaultId: m[1] };
+}
+
+// Loopback (localhost / 127.0.0.1 / ::1) may use http so local dev is friction-free.
+function isLoopback(u: URL): boolean {
+  // URL.hostname keeps the brackets on an IPv6 literal ("[::1]"), so strip them.
   const host = u.hostname.replace(/^\[|\]$/g, "");
-  const loopback = host === "localhost" || host === "127.0.0.1" || host === "::1";
-  return !loopback;
+  return host === "localhost" || host === "127.0.0.1" || host === "::1";
 }

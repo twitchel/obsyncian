@@ -121,7 +121,7 @@ export default class ObsyncianPlugin extends Plugin {
     if (configError) {
       // Not an error state when nothing is configured yet — only once the user
       // has started filling it in and left it unusable.
-      const started = this.settings.serverUrl || this.settings.vaultId;
+      const started = this.settings.vaultLocation || this.settings.accessToken;
       this.statusBar.update(started ? "error" : "idle");
       if (started) console.warn(`Obsyncian: sync not started — ${configError}`);
       return;
