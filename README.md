@@ -24,24 +24,32 @@ By hand:
 
 ## Setup
 
-1. Provision a vault on your Obsyncian server and note its **vault id** and the
-   **sync credential** (username/password) it issues.
-2. In Obsidian: Settings → Obsyncian, fill in **Server URL**, **Vault ID**,
-   **Sync username** and **Sync password**.
+1. Create a vault on your Obsyncian server. The server web UI shows the
+   **vault location** (`https://<host>/v/<vault id>`) and the **access token**
+   (`obs_<id>_<secret>`). The server shows the token once.
+2. In Obsidian: Settings → Obsyncian, paste the **Vault location** and the
+   **Access token**.
 3. Press **Test connection**, then **Restart sync**.
+
+There are two ways to connect. This is way A: copy the two values and paste them.
+Way B is not available yet. It will use a QR code or an "Open in Obsidian" link.
+The link will carry a single-use setup code, never the token.
+
+If you change the vault location, reload Obsidian. Plain `http` works, but the
+plugin warns when a remote host uses it.
 
 ## Security
 
-- **Sync credentials are stored unencrypted** in this plugin's
+- **The access token is stored unencrypted** in this plugin's
   `data.json` (`.obsidian/plugins/obsyncian/data.json`, inside your vault).
   **Exclude that file from any external sync** (git, Dropbox, iCloud, other sync
-  plugins) so your credential does not travel with your notes. Credentials are
+  plugins) so your token does not travel with your notes. Tokens are
   per-vault and revocable/rotatable on your Obsyncian server — if one leaks,
   rotate it there.
-- **Use HTTPS.** Point Server URL at an `https://` server (localhost is the only
-  http exception). The plugin warns in settings when a remote `http://` URL would
-  send your credential in cleartext, and only ever attaches your credential to the
-  configured server's origin.
+- **Use HTTPS.** Point the vault location at an `https://` server. The plugin
+  warns in settings when a remote `http://` location would send your token in
+  cleartext. It sends the token as `Authorization: Bearer`, and only to the
+  origin of the vault location.
 - **No end-to-end encryption yet (v0.1).** Notes are stored in plaintext on the
   server; use only a server you trust until the encryption milestone lands.
 - **Replicated documents are treated as untrusted:** the plugin validates every

@@ -13,12 +13,8 @@ The spec is the binding authority; the plan argues from it. Where they disagree,
 spec wins. For later milestones (chunking/binaries, conflict UI, encryption,
 hardening), follow the same pattern rather than improvising a different structure.
 
-**Not yet verified:** the manual end-to-end pass (plan Task 13, steps 4–6) has never
-run, because `obsyncian-server` has no `/db/<vaultId>` gateway yet. So
-`ObsidianVaultAdapter`, `SettingsTab`, `obsidianFetch`/`requestUrl` and the `main.ts`
-wiring have never executed inside Obsidian, and the origin-scoped auth has never met a
-real 401. Treat that layer as unproven. Whether `requestUrl` re-sends `Authorization`
-across a cross-origin redirect is still uncharacterised.
+**Unverified:** whether `requestUrl` re-sends `Authorization` across a cross-origin
+redirect is still uncharacterised. Version 0.1.1 runs on Android.
 
 **Known gap:** notes under `_`-prefixed folders (`_templates/`) do not sync. CouchDB
 reserves `_`-prefixed document ids while the spec pins `_id` to the vault path;
@@ -78,7 +74,7 @@ is a design regression even if tests pass.
    requires the path to be already canonical and to equal `doc._id`: anything else
    aliases one vault file under two document ids, which bypasses the `Reconciler`'s
    mtime guard and lets stale content clobber newer local edits.
-6. **Never log the sync credential** or the full endpoint; scrub error strings before
+6. **Never log the access token** or the full endpoint; scrub error strings before
    surfacing them to UI or console.
 
 ## Architecture
@@ -89,16 +85,29 @@ replication, revisions, and conflict detection — we build only the Obsidian gl
 
 **Connection model.** The plugin's sole backend is the `obsyncian-server` gateway (a
 sibling repo): an authenticating reverse proxy that speaks the CouchDB replication
-protocol at `<serverUrl>/db/<vaultId>`. Settings are therefore server-oriented —
-Server URL, opaque Vault ID, issued per-vault sync credential — with no raw-CouchDB
-option in the UI. The remote handle uses `skip_setup: true` because the sync
-credential cannot create databases.
+protocol at the **vault location** `<BASE_URL>/v/<vaultId>`. Settings are therefore
+server-oriented: the vault location and the **access token** `obs_<credId>_<secret>`.
+There is no separate vault id and no raw-CouchDB option in the UI. Plain `http` is
+accepted; a remote `http` host shows a non-blocking warning (`isInsecureRemote`). The
+remote handle uses `skip_setup: true` because the access token cannot create
+databases. The local database is `obsyncian-<appId>-<vaultId>`; a changed location
+needs an Obsidian reload.
+
+**Two ways to connect.** Way A (shipped): paste the location and the token into
+Settings › Obsyncian. Way B (pending, #13): a QR code or "Open in Obsidian" link,
+`obsidian://obsyncian-setup?v=1&location=<url-encoded location>&code=<setup code>`.
+The link carries a single-use setup code, never the token. The URI is a contract
+with `obsyncian-server`: change both repos together. See the spec.
 
 **CORS.** PouchDB's `fetch` is routed through Obsidian's `requestUrl()` to bypass
 Electron renderer CORS. Because a custom `fetch` makes PouchDB's own `auth` option
-unreliable, our wrapper builds the `Authorization: Basic …` header itself, and
-attaches it **only** when the request origin matches the configured Server URL origin
-(`authHeadersFor` in `src/db/httpAuth.ts`).
+unreliable, our wrapper builds the `Authorization: Bearer <token>` header itself, and
+attaches it **only** when the request origin matches the vault location's origin
+(`authHeadersFor`, `bearerFetch` in `src/db/httpAuth.ts`). A 401, 403 or 404 stops sync
+with a fatal status (`Replicator`).
+
+**Mobile.** The bundle must require only `obsidian`. `make check-bundle` checks this.
+Do not add a Node-only import.
 
 **Module map** (v0.1; see the spec for the full post-v0.1 tree):
 
