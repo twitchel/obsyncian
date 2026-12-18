@@ -6,7 +6,8 @@ import { FileDoc } from "../model/FileDoc";
 const PUT_CONFLICT_RETRIES = 5;
 
 export class LocalDatabase {
-  private changesFeed: PouchDB.Core.Changes<FileDoc> | null = null;
+  // One feed per subscriber, so a second onChange cannot orphan the first.
+  private feeds = new Set<PouchDB.Core.Changes<FileDoc>>();
   // One in-flight mutation per document id. Serialising at the source is what
   // keeps concurrent writes from conflicting; the 409 retry below only covers
   // writers outside this instance (replication).
@@ -100,12 +101,16 @@ export class LocalDatabase {
   }
 
   onChange(cb: (doc: FileDoc) => void): () => void {
-    this.changesFeed = this.db
+    const feed = this.db
       .changes<FileDoc>({ since: "now", live: true, include_docs: true })
       .on("change", (change) => {
         const doc = change.doc as FileDoc | undefined;
         if (doc && doc.type === "note") cb(doc);
       });
-    return () => this.changesFeed?.cancel();
+    this.feeds.add(feed);
+    return () => {
+      feed.cancel();
+      this.feeds.delete(feed);
+    };
   }
 }

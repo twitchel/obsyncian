@@ -2,11 +2,18 @@
 import { LocalDatabase } from "../db/LocalDatabase";
 import { VaultAdapter } from "./VaultAdapter";
 import { ChangeSuppressor } from "./ChangeSuppressor";
+import { normalizeVaultPath } from "./pathSafety";
 import { isNote, isReservedDocId, makeNoteDoc } from "../model/FileDoc";
 
 // A folder may be named "Archive.md", so the path suffix cannot decide this —
 // callers pass the kind from the Obsidian event (TFile vs TFolder).
 export type VaultEntryKind = "file" | "folder";
+
+// Same rule as the DB -> vault side: a path that normalizeVaultPath rejects or
+// rewrites (dot-folders, "..") never enters the DB, so it cannot round-trip.
+function isSyncable(path: string): boolean {
+  return normalizeVaultPath(path) === path;
+}
 
 export class VaultWatcher {
   constructor(
@@ -16,7 +23,7 @@ export class VaultWatcher {
   ) {}
 
   async onCreateOrModify(path: string): Promise<void> {
-    if (!isNote(path)) return;
+    if (!isNote(path) || !isSyncable(path)) return;
     if (this.skipReserved(path)) return;
     if (this.suppressor.consume(path)) return;
     const content = await this.adapter.read(path);
@@ -31,7 +38,7 @@ export class VaultWatcher {
       await this.deleteUnder(path);
       return;
     }
-    if (!isNote(path)) return;
+    if (!isNote(path) || !isSyncable(path)) return;
     if (this.skipReserved(path)) return;
     if (this.suppressor.consume(path)) return;
     await this.db.deleteFile(path);
@@ -43,10 +50,10 @@ export class VaultWatcher {
       await this.renameUnder(oldPath, newPath);
       return;
     }
-    if (isNote(oldPath) && !isReservedDocId(oldPath) && !this.suppressor.consume(oldPath)) {
+    if (isNote(oldPath) && isSyncable(oldPath) && !isReservedDocId(oldPath) && !this.suppressor.consume(oldPath)) {
       await this.db.deleteFile(oldPath);
     }
-    if (isNote(newPath) && !isReservedDocId(newPath) && !this.suppressor.consume(newPath)) {
+    if (isNote(newPath) && isSyncable(newPath) && !isReservedDocId(newPath) && !this.suppressor.consume(newPath)) {
       const content = await this.adapter.read(newPath);
       const stat = await this.adapter.stat(newPath);
       await this.db.putFile(makeNoteDoc(newPath, content, stat));

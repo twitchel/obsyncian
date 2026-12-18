@@ -10,6 +10,7 @@ import { ChangeSuppressor } from "./vault/ChangeSuppressor";
 import { VaultEntryKind, VaultWatcher } from "./vault/VaultWatcher";
 import { VaultWriter } from "./vault/VaultWriter";
 import { Reconciler } from "./sync/Reconciler";
+import { reconcileSafely } from "./sync/reconcileSafely";
 import { StatusBar } from "./ui/StatusBar";
 
 function kindOf(f: TAbstractFile): VaultEntryKind {
@@ -19,6 +20,8 @@ function kindOf(f: TAbstractFile): VaultEntryKind {
 export default class ObsyncianPlugin extends Plugin {
   settings!: ObsyncianSettings;
 
+  // The one local handle: LocalDatabase and every replicator share it.
+  private localPouch!: PouchDB.Database;
   private localDb!: LocalDatabase;
   private replicator: Replicator | null = null;
   private statusBar!: StatusBar;
@@ -33,8 +36,8 @@ export default class ObsyncianPlugin extends Plugin {
     this.statusBar = new StatusBar(this.addStatusBarItem());
     this.statusBar.update("idle");
 
-    const localPouch = createLocalPouch(this.localDbName());
-    this.localDb = new LocalDatabase(localPouch);
+    this.localPouch = createLocalPouch(this.localDbName());
+    this.localDb = new LocalDatabase(this.localPouch);
 
     const adapter = new ObsidianVaultAdapter(this.app.vault);
     const suppressor = new ChangeSuppressor();
@@ -80,7 +83,8 @@ export default class ObsyncianPlugin extends Plugin {
     // reconciler's own push for that path.
     this.app.workspace.onLayoutReady(async () => {
       const reconciler = new Reconciler(this.localDb, adapter, this.watcher, this.writer);
-      await reconciler.run();
+      // A failed reconcile is reported, but live sync still starts.
+      await reconcileSafely(reconciler, (e) => this.reportFailure(e));
 
       this.unsubscribers.push(
         this.localDb.onChange((doc) => {
@@ -88,7 +92,7 @@ export default class ObsyncianPlugin extends Plugin {
         })
       );
 
-      this.startSync(localPouch);
+      this.startSync(this.localPouch);
     });
   }
 
@@ -96,6 +100,7 @@ export default class ObsyncianPlugin extends Plugin {
     this.stopSync();
     for (const u of this.unsubscribers) u();
     this.unsubscribers = [];
+    void this.localPouch.close();
   }
 
   // Surface a background failure instead of letting it vanish into an unhandled
@@ -141,8 +146,7 @@ export default class ObsyncianPlugin extends Plugin {
 
   restartSync(): void {
     this.stopSync();
-    const localPouch = createLocalPouch(this.localDbName());
-    this.startSync(localPouch);
+    this.startSync(this.localPouch);
   }
 
   async loadSettings(): Promise<void> {
