@@ -1,0 +1,29 @@
+name: Release
+
+# Obsidian requires a bare version tag such as 1.2.3, with no "v" prefix.
+on:
+  push:
+    tags:
+      - "[0-9]+.[0-9]+.[0-9]+"
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    # Only this job can write: it creates the release.
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 20
+          cache: npm
+      - uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
+      - run: make install
+      # Runs release-check and ci, then creates the release with the built assets.
+      - run: make release TAG="$GITHUB_REF_NAME"
+        env:
+          GH_TOKEN: ${{ github.token }}
