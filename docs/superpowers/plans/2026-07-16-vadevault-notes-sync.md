@@ -1,4 +1,4 @@
-# Obsyncian Notes-Only Sync (v0.1) Implementation Plan
+# VadeVault Notes-Only Sync (v0.1) Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 >
@@ -19,11 +19,11 @@
 
 ## Global Constraints
 
-- Plugin id: `obsyncian`; display name: `Obsyncian`; version `0.1.0`; `minAppVersion` `1.4.0`.
+- Plugin id: `vadevault`; display name: `VadeVault`; version `0.1.0`; `minAppVersion` `1.4.0`.
 - **v0.1 is notes-only:** only `.md` files sync. No binaries, no chunking, no encryption, no manual conflict UI. Conflicts resolve last-write-wins by mtime (PouchDB default deterministic winner is acceptable for v0.1).
-- In production the plugin talks **only to the `obsyncian-server` gateway**, never to CouchDB directly. Settings are server-oriented: **Server URL** (obsyncian-server base), **Vault ID** (opaque id), **Sync username/password** (issued credential). The remote replication URL is `<serverUrl>/db/<vaultId>`. The UI offers no raw-CouchDB option.
+- In production the plugin talks **only to the VadeVault server gateway**, never to CouchDB directly. Settings are server-oriented: **Server URL** (VadeVault server base), **Vault ID** (opaque id), **Sync username/password** (issued credential). The remote replication URL is `<serverUrl>/db/<vaultId>`. The UI offers no raw-CouchDB option.
 - The remote PouchDB routes HTTP through Obsidian's `requestUrl()` (PouchDB `fetch` option) to bypass CORS, and is opened with `skip_setup: true` (the sync credential cannot create databases).
-- **CouchDB boundary:** no code under `src/` opens a direct CouchDB connection. Direct CouchDB access exists only in the integration test suite under `tests/integration/`, via a `createHttpPouch` helper, injected into the real `Replicator`/`LocalDatabase`. Production owns the sync backend via `obsyncian-server`; `docker-compose.yml` here exists only for that integration suite.
+- **CouchDB boundary:** no code under `src/` opens a direct CouchDB connection. Direct CouchDB access exists only in the integration test suite under `tests/integration/`, via a `createHttpPouch` helper, injected into the real `Replicator`/`LocalDatabase`. Production owns the sync backend via VadeVault server; `docker-compose.yml` here exists only for that integration suite.
 - Core sync modules MUST NOT import from `obsidian` so they remain unit-testable in Node. Obsidian access goes through the `VaultAdapter` interface. The only `obsidian` import in a data-path module is the `requestUrl` fetch used by `createRemotePouch` (production wiring, manually/integration verified, not unit-tested).
 - PouchDB instances are injected into `LocalDatabase` and `Replicator` (dependency injection) so unit tests use the memory adapter, integration tests use a direct http adapter, and production uses idb (local) + a gateway http handle (remote).
 - Test runner: vitest, node environment. Every core module ships with tests.
@@ -81,7 +81,7 @@
 
 ```json
 {
-  "name": "obsyncian",
+  "name": "vadevault",
   "version": "0.1.0",
   "description": "Self-hosted Obsidian vault sync via CouchDB live replication.",
   "main": "main.js",
@@ -147,8 +147,8 @@
 
 ```json
 {
-  "id": "obsyncian",
-  "name": "Obsyncian",
+  "id": "vadevault",
+  "name": "VadeVault",
   "version": "0.1.0",
   "minAppVersion": "1.4.0",
   "description": "Self-hosted vault sync via CouchDB live replication (notes-only, v0.1).",
@@ -214,7 +214,7 @@ export default defineConfig({
 - [ ] **Step 7: Create `docker-compose.yml` (CouchDB for the integration test suite)**
 
 ```yaml
-# INTEGRATION TEST SUITE ONLY. Production is owned by the obsyncian-server repo,
+# INTEGRATION TEST SUITE ONLY. Production is owned by the vadevault/server repo,
 # and the plugin talks only to that server's gateway (never CouchDB directly).
 # This raw CouchDB exists so the opt-in integration tests can exercise the sync
 # engine against a real CouchDB. It is not a manual-testing target.
@@ -241,7 +241,7 @@ The default goal is `help`, so bare `make` lists the targets. Each target wraps 
 Trivy CLI. `check` is the fast local/CI gate; `ci` adds the security scan.
 
 ```makefile
-# Obsyncian task runner. CI invokes ONLY these targets; use them locally too.
+# VadeVault task runner. CI invokes ONLY these targets; use them locally too.
 .DEFAULT_GOAL := help
 .PHONY: help install lint typecheck test test-integration build security check ci
 
@@ -319,13 +319,13 @@ export default tseslint.config(
 ```ts
 import { Plugin } from "obsidian";
 
-export default class ObsyncianPlugin extends Plugin {
+export default class VadeVaultPlugin extends Plugin {
   async onload(): Promise<void> {
-    console.log("Obsyncian loaded");
+    console.log("VadeVault loaded");
   }
 
   onunload(): void {
-    console.log("Obsyncian unloaded");
+    console.log("VadeVault unloaded");
   }
 }
 ```
@@ -381,7 +381,7 @@ Expected: prints `COUCHDB OK`.
 
 ```bash
 git add -A
-git commit -m "chore: scaffold obsyncian plugin (make, lint, build, test, docker)"
+git commit -m "chore: scaffold vadevault plugin (make, lint, build, test, docker)"
 ```
 
 ---
@@ -1475,7 +1475,7 @@ export class VaultWriter {
     // or write into config/dot-folders. Drop-and-log; never write.
     const safePath = normalizeVaultPath(doc.path);
     if (safePath === null) {
-      console.warn(`Obsyncian: dropped doc with unsafe path: ${JSON.stringify(doc.path)}`);
+      console.warn(`VadeVault: dropped doc with unsafe path: ${JSON.stringify(doc.path)}`);
       return;
     }
 
@@ -1673,17 +1673,17 @@ git commit -m "feat: add startup Reconciler"
 
 **Interfaces:**
 - Produces:
-  - `interface ObsyncianSettings { serverUrl: string; vaultId: string; syncUsername: string; syncPassword: string }` — server-oriented (obsyncian-server base URL, opaque vault id, issued sync credential). No CouchDB db name.
-  - `const DEFAULT_SETTINGS: ObsyncianSettings`
-  - `function remoteUrlFor(settings: ObsyncianSettings): string` — builds the **gateway** URL `<serverUrl>/db/<vaultId>` (trims trailing slash on `serverUrl`).
+  - `interface VadeVaultSettings { serverUrl: string; vaultId: string; syncUsername: string; syncPassword: string }` — server-oriented (VadeVault server base URL, opaque vault id, issued sync credential). No CouchDB db name.
+  - `const DEFAULT_SETTINGS: VadeVaultSettings`
+  - `function remoteUrlFor(settings: VadeVaultSettings): string` — builds the **gateway** URL `<serverUrl>/db/<vaultId>` (trims trailing slash on `serverUrl`).
   - `function isInsecureServerUrl(serverUrl: string): boolean` — true when the URL would send the credential over cleartext `http:` to a **non-loopback** host (drives the settings warning). `localhost` / `127.0.0.1` / `::1` are exempt; empty/unparseable → false.
   - `httpAuth.ts` (pure, no `obsidian` import — unit-tested):
     - `basicAuthHeader(username, password): string` — UTF-8-safe `"Basic <base64>"`.
     - `sameOrigin(url, base): boolean` — scheme+host+port equality (false on parse error).
     - `authHeadersFor(url, serverUrl, username, password): Record<string,string>` — returns the `Authorization` header **only** when a username is set AND `url` targets the configured server's origin, so the credential is never attached to any other host.
   - `obsidianFetch(input, init): Promise<Response>` — a `fetch`-compatible function backed by Obsidian's `requestUrl` (bypasses CORS; returns non-2xx as responses). Auth is NOT its concern.
-  - `createPouch.ts`: `createLocalPouch(name: string): PouchDB.Database` (idb) and `createRemotePouch(settings: ObsyncianSettings): PouchDB.Database`. The remote handle wraps `obsidianFetch` in a per-request **origin-scoped** auth-injecting fetch (via `authHeadersFor`) rather than PouchDB's `auth` option (which is unreliable when a custom `fetch` is supplied), plus `skip_setup: true`. Also a shared configured `PouchDB` export.
-  - `class ObsyncianSettingTab extends PluginSettingTab` (manual-tested).
+  - `createPouch.ts`: `createLocalPouch(name: string): PouchDB.Database` (idb) and `createRemotePouch(settings: VadeVaultSettings): PouchDB.Database`. The remote handle wraps `obsidianFetch` in a per-request **origin-scoped** auth-injecting fetch (via `authHeadersFor`) rather than PouchDB's `auth` option (which is unreliable when a custom `fetch` is supplied), plus `skip_setup: true`. Also a shared configured `PouchDB` export.
+  - `class VadeVaultSettingTab extends PluginSettingTab` (manual-tested).
 
 - [ ] **Step 1: Write the failing test**
 
@@ -1736,22 +1736,22 @@ Expected: FAIL — cannot find module `../src/settings`.
 
 ```ts
 // src/settings.ts
-export interface ObsyncianSettings {
-  serverUrl: string; // obsyncian-server base URL, e.g. https://vadevault.example.com
+export interface VadeVaultSettings {
+  serverUrl: string; // VadeVault server base URL, e.g. https://vadevault.example.com
   vaultId: string; // opaque vault id issued by the server
   syncUsername: string; // issued sync credential (username)
   syncPassword: string; // issued sync credential (password)
 }
 
-export const DEFAULT_SETTINGS: ObsyncianSettings = {
+export const DEFAULT_SETTINGS: VadeVaultSettings = {
   serverUrl: "",
   vaultId: "",
   syncUsername: "",
   syncPassword: "",
 };
 
-// The remote replication endpoint is the obsyncian-server gateway, never CouchDB.
-export function remoteUrlFor(settings: ObsyncianSettings): string {
+// The remote replication endpoint is the VadeVault server gateway, never CouchDB.
+export function remoteUrlFor(settings: VadeVaultSettings): string {
   const base = settings.serverUrl.replace(/\/+$/, "");
   return `${base}/db/${settings.vaultId}`;
 }
@@ -1926,7 +1926,7 @@ import PouchDB from "pouchdb-core";
 import idb from "pouchdb-adapter-idb";
 import http from "pouchdb-adapter-http";
 import replication from "pouchdb-replication";
-import { ObsyncianSettings, remoteUrlFor } from "../settings";
+import { VadeVaultSettings, remoteUrlFor } from "../settings";
 import { obsidianFetch } from "./obsidianFetch";
 import { authHeadersFor } from "./httpAuth";
 
@@ -1936,10 +1936,10 @@ export function createLocalPouch(name: string): PouchDB.Database {
   return new PouchDB(name, { adapter: "idb" });
 }
 
-// Remote handle for the obsyncian-server gateway. Routes HTTP through Obsidian's
+// Remote handle for the VadeVault server gateway. Routes HTTP through Obsidian's
 // requestUrl (bypasses CORS) and never probe-creates the DB (the sync credential
 // cannot create databases — vaults are admin-provisioned server-side).
-export function createRemotePouch(settings: ObsyncianSettings): PouchDB.Database {
+export function createRemotePouch(settings: VadeVaultSettings): PouchDB.Database {
   const url = remoteUrlFor(settings);
 
   // Origin-scoped, auth-injecting fetch: attaches Basic auth only for requests to
@@ -1965,13 +1965,13 @@ export { PouchDB };
 ```ts
 // src/SettingsTab.ts
 import { App, Notice, PluginSettingTab, Setting } from "obsidian";
-import type ObsyncianPlugin from "./main";
+import type VadeVaultPlugin from "./main";
 import { isInsecureServerUrl } from "./settings";
 import { createRemotePouch } from "./db/createPouch";
 import { Replicator } from "./db/Replicator";
 
-export class ObsyncianSettingTab extends PluginSettingTab {
-  constructor(app: App, private plugin: ObsyncianPlugin) {
+export class VadeVaultSettingTab extends PluginSettingTab {
+  constructor(app: App, private plugin: VadeVaultPlugin) {
     super(app, plugin);
   }
 
@@ -1988,23 +1988,23 @@ export class ObsyncianSettingTab extends PluginSettingTab {
   display(): void {
     const { containerEl } = this;
     containerEl.empty();
-    containerEl.createEl("h2", { text: "Obsyncian" });
+    containerEl.createEl("h2", { text: "VadeVault" });
 
     // Security notice: the sync credential is stored unencrypted in this plugin's
     // data.json (inside the vault). Warn the user so they don't sync it around.
-    const warn = this.banner(containerEl, "obsyncian-warning");
+    const warn = this.banner(containerEl, "vadevault-warning");
     warn.createEl("strong", { text: "Security: " });
     warn.appendText(
       "Your sync username/password are stored unencrypted in this plugin's " +
-        "data.json inside the vault. Exclude .obsidian/plugins/obsyncian/data.json " +
+        "data.json inside the vault. Exclude .obsidian/plugins/vadevault/data.json " +
         "from any external sync (git, Dropbox, iCloud). If a credential leaks, " +
-        "rotate it on your Obsyncian server."
+        "rotate it on your VadeVault server."
     );
 
     // Cleartext-transport warning: http: to a non-loopback host would send the
     // credential in the clear. Created once and toggled in place (no full
     // re-render, which would drop text-field focus mid-typing).
-    const insecure = this.banner(containerEl, "obsyncian-insecure");
+    const insecure = this.banner(containerEl, "vadevault-insecure");
     insecure.style.borderColor = "var(--text-error)";
     insecure.createEl("strong", { text: "Insecure connection: " });
     insecure.appendText(
@@ -2018,7 +2018,7 @@ export class ObsyncianSettingTab extends PluginSettingTab {
 
     new Setting(containerEl)
       .setName("Server URL")
-      .setDesc("Your Obsyncian server, e.g. https://vadevault.example.com")
+      .setDesc("Your VadeVault server, e.g. https://vadevault.example.com")
       .addText((t) =>
         t
           .setValue(this.plugin.settings.serverUrl)
@@ -2031,7 +2031,7 @@ export class ObsyncianSettingTab extends PluginSettingTab {
 
     new Setting(containerEl)
       .setName("Vault ID")
-      .setDesc("The vault id issued by your Obsyncian server.")
+      .setDesc("The vault id issued by your VadeVault server.")
       .addText((t) =>
         t.setValue(this.plugin.settings.vaultId).onChange(async (v) => {
           this.plugin.settings.vaultId = v.trim();
@@ -2092,10 +2092,10 @@ outside the app:
 ## Security
 
 - **Sync credentials are stored unencrypted** in this plugin's
-  `data.json` (`.obsidian/plugins/obsyncian/data.json`, inside your vault).
+  `data.json` (`.obsidian/plugins/vadevault/data.json`, inside your vault).
   **Exclude that file from any external sync** (git, Dropbox, iCloud, other sync
   plugins) so your credential does not travel with your notes. Credentials are
-  per-vault and revocable/rotatable on your Obsyncian server — if one leaks,
+  per-vault and revocable/rotatable on your VadeVault server — if one leaks,
   rotate it there.
 - **Use HTTPS.** Point Server URL at an `https://` server (localhost is the only
   http exception). The plugin warns in settings when a remote `http://` URL would
@@ -2176,16 +2176,16 @@ import { SyncStatus } from "../db/Replicator";
 export function statusText(status: SyncStatus): string {
   switch (status) {
     case "connecting":
-      return "⟳ Obsyncian: Connecting";
+      return "⟳ VadeVault: Connecting";
     case "active":
-      return "⟳ Obsyncian: Syncing";
+      return "⟳ VadeVault: Syncing";
     case "paused":
-      return "✓ Obsyncian: Synced";
+      return "✓ VadeVault: Synced";
     case "error":
-      return "⚠ Obsyncian: Error";
+      return "⚠ VadeVault: Error";
     case "idle":
     default:
-      return "○ Obsyncian: Idle";
+      return "○ VadeVault: Idle";
   }
 }
 
@@ -2217,7 +2217,7 @@ git commit -m "feat: add status bar UI"
 This is the **only** code that opens a direct CouchDB connection. It injects a
 direct-http PouchDB into the real `Replicator`/`LocalDatabase` and proves the sync
 engine replicates correctly against real CouchDB — without a gateway (the gateway
-is validated in `obsyncian-server`'s own tests). It is opt-in: it runs only via
+is validated in the VadeVault server's own tests). It is opt-in: it runs only via
 `make test-integration` and needs `docker compose up`.
 
 **Files:**
@@ -2292,7 +2292,7 @@ async function waitFor(fn: () => Promise<boolean>, timeoutMs = 15000): Promise<v
 }
 
 describe("integration: replication through CouchDB", () => {
-  const dbName = `obsyncian_it_${Date.now()}`;
+  const dbName = `vadevault_it_${Date.now()}`;
   let remote: ReturnType<typeof createHttpPouch>;
 
   beforeAll(async () => {
@@ -2378,15 +2378,15 @@ git commit -m "test: add CouchDB integration suite for the sync engine"
 
 **Interfaces:**
 - Consumes: every module built above.
-- Produces: `class ObsyncianPlugin extends Plugin` with `settings`, `saveSettings()`, `restartSync()`; wires vault events → `VaultWatcher`, DB changes → `VaultWriter`, replicator status → `StatusBar`, runs `Reconciler` on load.
+- Produces: `class VadeVaultPlugin extends Plugin` with `settings`, `saveSettings()`, `restartSync()`; wires vault events → `VaultWatcher`, DB changes → `VaultWriter`, replicator status → `StatusBar`, runs `Reconciler` on load.
 
 - [ ] **Step 1: Replace `src/main.ts` with full wiring**
 
 ```ts
 // src/main.ts
 import { Plugin, TFile } from "obsidian";
-import { DEFAULT_SETTINGS, ObsyncianSettings } from "./settings";
-import { ObsyncianSettingTab } from "./SettingsTab";
+import { DEFAULT_SETTINGS, VadeVaultSettings } from "./settings";
+import { VadeVaultSettingTab } from "./SettingsTab";
 import { createLocalPouch, createRemotePouch } from "./db/createPouch";
 import { LocalDatabase } from "./db/LocalDatabase";
 import { Replicator } from "./db/Replicator";
@@ -2397,8 +2397,8 @@ import { VaultWriter } from "./vault/VaultWriter";
 import { Reconciler } from "./sync/Reconciler";
 import { StatusBar } from "./ui/StatusBar";
 
-export default class ObsyncianPlugin extends Plugin {
-  settings!: ObsyncianSettings;
+export default class VadeVaultPlugin extends Plugin {
+  settings!: VadeVaultSettings;
 
   private localDb!: LocalDatabase;
   private replicator: Replicator | null = null;
@@ -2409,12 +2409,12 @@ export default class ObsyncianPlugin extends Plugin {
 
   async onload(): Promise<void> {
     await this.loadSettings();
-    this.addSettingTab(new ObsyncianSettingTab(this.app, this));
+    this.addSettingTab(new VadeVaultSettingTab(this.app, this));
 
     this.statusBar = new StatusBar(this.addStatusBarItem());
     this.statusBar.update("idle");
 
-    const localPouch = createLocalPouch(`obsyncian-${this.app.appId ?? "vault"}`);
+    const localPouch = createLocalPouch(`vadevault-${this.app.appId ?? "vault"}`);
     this.localDb = new LocalDatabase(localPouch);
 
     const adapter = new ObsidianVaultAdapter(this.app.vault);
@@ -2448,7 +2448,7 @@ export default class ObsyncianPlugin extends Plugin {
     );
 
     this.addCommand({
-      id: "obsyncian-restart-sync",
+      id: "restart-sync",
       name: "Restart sync",
       callback: () => this.restartSync(),
     });
@@ -2487,7 +2487,7 @@ export default class ObsyncianPlugin extends Plugin {
 
   restartSync(): void {
     this.stopSync();
-    const localPouch = createLocalPouch(`obsyncian-${this.app.appId ?? "vault"}`);
+    const localPouch = createLocalPouch(`vadevault-${this.app.appId ?? "vault"}`);
     this.startSync(localPouch);
   }
 
@@ -2514,15 +2514,15 @@ Note: if `this.app.appId` triggers a type error, replace it with `(this.app as u
 Run: `make check`
 Expected: lint (no errors), type-check, all tests, and build all pass.
 
-- [ ] **Step 4: Manual E2E — set up obsyncian-server + two test vaults**
+- [ ] **Step 4: Manual E2E — set up VadeVault server + two test vaults**
 
-> **Dependency:** this manual pass goes through the real `obsyncian-server`
+> **Dependency:** this manual pass goes through the real VadeVault server
 > gateway, so it requires the server's gateway phase (its phases 1–4) to be
 > available and running. Until then, the automated integration suite (Task 12) is
 > the verification of record for the sync engine. If the server is not yet ready,
 > mark this step blocked-on-server and proceed — the plugin is not blocked on it.
 
-Start `obsyncian-server` locally (per its repo's docker-compose/README), then
+Start the VadeVault server locally (per its repo's docker-compose/README), then
 provision a vault and a sync credential for a test account (via its admin
 API/CLI/UI). Note the server base URL, the issued **vault id**, and the
 **sync username/password**.
@@ -2530,13 +2530,13 @@ API/CLI/UI). Note the server base URL, the issued **vault id**, and the
 In two separate Obsidian test vaults (Vault A and Vault B), install the plugin:
 ```bash
 # from repo root, for each vault:
-mkdir -p "/path/to/VaultA/.obsidian/plugins/obsyncian"
-cp main.js manifest.json "/path/to/VaultA/.obsidian/plugins/obsyncian/"
+mkdir -p "/path/to/VaultA/.obsidian/plugins/vadevault"
+cp main.js manifest.json "/path/to/VaultA/.obsidian/plugins/vadevault/"
 # repeat for VaultB
 ```
-Enable "Obsyncian" in each vault's Community Plugins settings. In **both** vaults'
-Obsyncian settings enter the **same** vault's connection details:
-- Server URL: the obsyncian-server base URL (e.g. `http://localhost:8080`)
+Enable "VadeVault" in each vault's Community Plugins settings. In **both** vaults'
+VadeVault settings enter the **same** vault's connection details:
+- Server URL: the VadeVault server base URL (e.g. `http://localhost:8080`)
 - Vault ID: the issued vault id
 - Sync username / Sync password: the issued credential
 
@@ -2572,7 +2572,7 @@ fix) and the transport warning actually work against a real gateway:
    logs or a network capture) whether Obsidian's `requestUrl` follows the redirect
    and whether it re-sends the `Authorization` header cross-origin. Record the
    finding in the README security notes. Because the plugin only targets a trusted,
-   same-origin `obsyncian-server`, this is a documented residual risk, not a blocker.
+   same-origin VadeVault server, this is a documented residual risk, not a blocker.
 
 Expected: (1) and (2) behave as described; (3) is observed and written down.
 
@@ -2580,7 +2580,7 @@ Expected: (1) and (2) behave as described; (3) is observed and written down.
 
 ```bash
 git add src/main.ts
-git commit -m "feat: wire obsyncian plugin end-to-end (notes-only v0.1)"
+git commit -m "feat: wire vadevault plugin end-to-end (notes-only v0.1)"
 ```
 
 ---
@@ -2651,7 +2651,7 @@ jobs:
       - run: make build
       - uses: actions/upload-artifact@v4
         with:
-          name: obsyncian-plugin
+          name: vadevault-plugin
           path: |
             main.js
             manifest.json
