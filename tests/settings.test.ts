@@ -1,13 +1,27 @@
 // tests/settings.test.ts
 import { describe, it, expect } from "vitest";
-import { DEFAULT_SETTINGS, remoteUrlFor, settingsError, isInsecureRemote } from "../src/settings";
+import { DEFAULT_SETTINGS, remoteUrlFor, settingsError, isInsecureRemote, toPersisted } from "../src/settings";
 
 const TOKEN = "vvt_ocred123_sEcret-_Value9";
 const base = { vaultLocation: "https://vadevault.example.com/v/ovault123", accessToken: TOKEN };
 
 describe("settings", () => {
   it("has empty defaults", () => {
-    expect(DEFAULT_SETTINGS).toEqual({ vaultLocation: "", accessToken: "" });
+    expect(DEFAULT_SETTINGS).toEqual({ vaultLocation: "", accessTokenSecretId: "vadevault-access-token", accessToken: "" });
+  });
+});
+
+describe("toPersisted", () => {
+  it("keeps the persisted fields only", () => {
+    expect(toPersisted({ ...base, accessTokenSecretId: "my-token" })).toEqual({
+      vaultLocation: base.vaultLocation,
+      accessTokenSecretId: "my-token",
+    });
+  });
+
+  it("never puts the token in the saved data, at any depth", () => {
+    const settings = { ...base, accessTokenSecretId: "my-token", extra: { nested: TOKEN } };
+    expect(JSON.stringify(toPersisted(settings))).not.toContain(TOKEN);
   });
 });
 

@@ -2,7 +2,7 @@
   "id": "vadevault",
   "name": "VadeVault",
   "version": "0.2.0",
-  "minAppVersion": "1.4.0",
+  "minAppVersion": "1.11.4",
   "description": "Self-hosted vault sync via CouchDB live replication (notes-only, v0.1).",
   "author": "Daniel Jones",
   "authorUrl": "https://github.com/vadevault",

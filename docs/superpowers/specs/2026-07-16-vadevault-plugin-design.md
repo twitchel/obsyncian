@@ -52,7 +52,10 @@ two values:
   name or password. The plugin keeps the origin and the `/v/<id>` path and drops
   any query or fragment.
 - **Access token** — `vvt_<credId>_<secret>`, the per-vault credential issued by
-  the server (not CouchDB admin credentials). The server shows it once.
+  the server (not CouchDB admin credentials). The server shows it once. The
+  plugin keeps it in Obsidian's SecretStorage, not in plugin settings on disk.
+  Settings hold only its secret id, `accessTokenSecretId` (see
+  `2026-12-22-token-secret-storage.md`).
 
 The remote replication URL is the vault location. The plugin sends the token as
 `Authorization: Bearer <token>`. The plugin UI offers no way to point at a raw
@@ -105,6 +108,8 @@ Test connection. The plugin registers the action with
 - On confirm, the plugin sends `POST <location origin>/api/setup/redeem` with
   `{ "code": "…" }`. The server answers `{ location, token, label }`. The plugin
   rejects the answer if its `location` differs from the location in the link.
+- The plugin stores the token in SecretStorage and reads it back. If that fails,
+  it shows a Notice without the token and saves nothing.
 - The URI has no vault name parameter: Obsidian runs the action in the vault that
   it opens.
 
@@ -154,7 +159,8 @@ redirect behavior, and this is documented rather than silently assumed.
 The plugin runs on Obsidian mobile (`isDesktopOnly` is false). The bundle must
 `require` only `obsidian`, because Node modules are absent on mobile. `make
 check-bundle` fails the build when `main.js` requires anything else. Version 0.1.1
-works on Android.
+works on Android. The minimum Obsidian version is 1.11.4, the first with
+`app.secretStorage` (see `2026-12-22-token-secret-storage.md`).
 
 ## CouchDB boundary (production vs. tests)
 
@@ -333,21 +339,22 @@ trust boundaries are treated explicitly:
   normalization is a backstop, not the primary gate — we never rely on it
   implicitly. Rejected documents are dropped and logged, never written.
 
-- **The access token is stored at rest in plaintext (documented, revocable).**
+- **The access token is in Obsidian's SecretStorage, not in the vault (revocable).**
   Obsidian persists plugin settings via `saveData()` to
-  `.obsidian/plugins/vadevault/data.json`; the vault location and the access
-  token live there unencrypted. This matters because a sync plugin's users often also
-  sync `.obsidian/` (git, Dropbox, iCloud, another plugin), which would carry the
-  token along. We deliberately do **not** encrypt it with a user passphrase:
+  `.obsidian/plugins/vadevault/data.json`. That file holds only the vault location
+  and the token's secret id: `saveSettings()` writes the persisted fields only, and
+  a load moves a token from an older `data.json` into SecretStorage. So git,
+  Dropbox, iCloud or another sync tool that copies `.obsidian/` does not copy the
+  token. SecretStorage does not hide the token from other plugins: `getSecret`
+  takes only an id. We deliberately do **not** encrypt it with a user passphrase:
   the token must be available unattended at every startup to auto-start sync,
   so the decryption key would have to live locally too — encryption theater that
   also breaks the zero-friction UX. Instead we rely on the token's server-side
   properties — it is **per-vault, hashed server-side, and revocable/rotatable**
   (see the VadeVault server) — so leakage is *recoverable* (rotate the token)
-  rather than catastrophic. The settings UI and README warn about the plaintext
-  storage and recommend excluding `.obsidian/plugins/vadevault/data.json` from any
-  external sync. Errors surfaced to the UI/log are scrubbed so they never echo the
-  token.
+  rather than catastrophic. The settings UI and README say that other plugins can
+  read the token. Errors surfaced to the UI/log are scrubbed so they never echo the
+  token. See `2026-12-22-token-secret-storage.md`.
 
 - **Transport: HTTPS is expected; cleartext is warned.** The Bearer header
   carries the token on every request, so plaintext transport would expose it. Plain

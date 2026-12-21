@@ -7,6 +7,7 @@ import { Replicator } from "../db/Replicator";
 import { HttpPost, redeemSetupCode } from "./redeem";
 import { SetupConfirmModal } from "./SetupModal";
 import { parseSetupLink } from "./setupLink";
+import { saveSetup } from "./saveSetup";
 
 // The real HTTP layer. throw:false keeps a 404 an answer, not an exception.
 const post: HttpPost = async (url, body) => {
@@ -45,9 +46,11 @@ export function handleSetupLink(plugin: VadeVaultPlugin, params: Record<string, 
     }
     if (signal.aborted) return;
 
-    plugin.settings.vaultLocation = result.location;
-    plugin.settings.accessToken = result.token;
-    await plugin.saveSettings();
+    const saved = await saveSetup(plugin, result.location, result.token);
+    if (!saved.ok) {
+      new Notice(`VadeVault: ${saved.message}`, 10_000);
+      return;
+    }
 
     const test = await testConnection(plugin);
     // A new location needs a reload: the local database is named per vault location.

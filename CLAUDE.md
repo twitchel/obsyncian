@@ -91,7 +91,10 @@ There is no separate vault id and no raw-CouchDB option in the UI. Plain `http` 
 accepted; a remote `http` host shows a non-blocking warning (`isInsecureRemote`). The
 remote handle uses `skip_setup: true` because the access token cannot create
 databases. The local database is `vadevault-<appId>-<vaultId>`; a changed location
-needs an Obsidian reload.
+needs an Obsidian reload. The token lives in Obsidian's SecretStorage under
+`accessTokenSecretId`, never in `data.json`: `saveSettings()` writes `toPersisted()`
+only, and `loadSettings()` moves an old `data.json` token across (`migrateToken`).
+This sets `minAppVersion` to 1.11.4.
 
 **Two ways to connect.** Way A (shipped): paste the location and the token into
 Settings › VadeVault. Way B (pending, #13): a QR code or "Open in Obsidian" link,
@@ -112,6 +115,8 @@ Do not add a Node-only import.
 **Module map** (v0.1; see the spec for the full post-v0.1 tree):
 
 - `src/model/FileDoc.ts` — doc schema + `makeNoteDoc`/`isNote`
+- `src/settings.ts` — settings types, validation, `toPersisted`
+- `src/secrets/{SecretStore,accessToken}.ts` — SecretStorage seam, token migration and write-and-read-back
 - `src/db/LocalDatabase.ts` — CRUD + changes feed over an injected PouchDB
 - `src/db/Replicator.ts` — live sync, `SyncStatus` events, `testConnection()`
 - `src/db/{httpAuth,obsidianFetch,createPouch}.ts` — auth (pure), CORS-free fetch, handle factories
