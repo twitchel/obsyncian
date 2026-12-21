@@ -6,8 +6,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 v0.1 (notes-only) is implemented: all 14 tasks of the plan below are built and green.
 
-- `docs/superpowers/specs/2026-07-16-obsyncian-plugin-design.md` — approved design (the "why")
-- `docs/superpowers/plans/2026-07-16-obsyncian-notes-sync.md` — task-by-task plan for v0.1 (the "how"), Tasks 1–14
+- `docs/superpowers/specs/2026-07-16-vadevault-plugin-design.md` — approved design (the "why")
+- `docs/superpowers/plans/2026-07-16-vadevault-notes-sync.md` — task-by-task plan for v0.1 (the "how"), Tasks 1–14
 
 The spec is the binding authority; the plan argues from it. Where they disagree, the
 spec wins. For later milestones (chunking/binaries, conflict UI, encryption,

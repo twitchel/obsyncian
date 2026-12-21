@@ -1,15 +1,15 @@
-# obsyncian — Design Spec
+# VadeVault — Design Spec
 
 **Date:** 2026-07-16
 **Status:** Approved (design), pending implementation plan
-**Repo:** `obsyncian` (Obsidian plugin)
-**Related repo:** `obsyncian-server` (sibling) — the production sync host: an
+**Repo:** `vadevault/obsidian-plugin` (Obsidian plugin)
+**Related repo:** `vadevault/server` (sibling) — the production sync host: an
 authenticating gateway in front of CouchDB, plus account/vault management. This
 plugin replicates against that server, never against CouchDB directly.
 
 ## Summary
 
-`obsyncian` is an Obsidian plugin that syncs a vault across devices via live
+`vadevault` is an Obsidian plugin that syncs a vault across devices via live
 replication to a **CouchDB** backend, as a self-hosted alternative to Obsidian
 Sync. It supports all file types (notes and binaries), optional end-to-end
 encryption, and conflict resolution.
@@ -24,19 +24,19 @@ tracking, and conflict detection. We build the Obsidian-specific glue on top
 
 **In scope (this repo):**
 - The Obsidian plugin only.
-- In production the plugin talks **only to the `obsyncian-server` gateway**, never
+- In production the plugin talks **only to the VadeVault server gateway**, never
   to CouchDB directly. See "Connection model" below.
 - A `docker-compose.yml` providing a **local CouchDB for the integration test
   suite only** (see "CouchDB boundary"). It is not a manual-testing target and
   not the production deployment story.
 
-**Out of scope (owned by `obsyncian-server`):**
+**Out of scope (owned by the VadeVault server):**
 - The production sync host: CouchDB provisioning, authentication, TLS, the
   authenticating gateway, account/vault management, backups, and operations.
 
 ## Connection model
 
-The `obsyncian-server` Go app is the plugin's only backend. It exposes an
+The VadeVault server Go app is the plugin's only backend. It exposes an
 authenticating reverse proxy at `<BASE_URL>/v/<vaultId>` that speaks the CouchDB
 replication protocol transparently and forwards to a per-vault CouchDB database
 using a backend service account. From PouchDB's perspective this is an ordinary
@@ -62,7 +62,7 @@ id from the location.
 Plain `http:` is accepted. When the host is not loopback, the settings tab shows a
 non-blocking warning (`isInsecureRemote`).
 
-The local PouchDB database is named `obsyncian-<appId>-<vaultId>`, so two vaults
+The local PouchDB database is named `vadevault-<appId>-<vaultId>`, so two vaults
 never share a local store. A change to the vault location needs an Obsidian
 reload, because the plugin keeps the local database open until then.
 
@@ -74,7 +74,7 @@ ways give the plugin the same two values, and sync is the same after that.
 **Way A: paste the location and the token (shipped).**
 
 1. The user copies the vault location and the access token from the server web UI.
-2. In Obsidian, the user opens Settings › Obsyncian and pastes the two values.
+2. In Obsidian, the user opens Settings › VadeVault and pastes the two values.
 3. The user clicks Test connection.
 
 **Way B: QR code or "Open in Obsidian" link (pending, plugin issue #13).**
@@ -109,8 +109,8 @@ Test connection. The plugin registers the action with
   it opens.
 
 **The URI is a contract between two repos.** The "Plugin connection" section of
-`docs/superpowers/specs/2026-07-16-obsyncian-server-design.md` in
-`twitchel/obsyncian-server` owns it. The setup code design is in
+`docs/superpowers/specs/2026-07-16-vadevault-server-design.md` in
+`vadevault/server` owns it. The setup code design is in
 `docs/superpowers/specs/2026-12-18-setup-codes-design.md` in that repo. A change
 to the action name or to a parameter breaks the other repo. Change both repos
 together. A new format gets a new `v`.
@@ -144,7 +144,7 @@ requests to any other origin are sent without it. All requests go through
 **Redirect caveat.** `requestUrl` follows HTTP redirects internally (Electron
 `net`), and those hops are not visible to our wrapper, so a cross-origin redirect
 from the endpoint could carry the auth header to the redirect target. Because the
-plugin only ever talks to a trusted, same-origin `obsyncian-server` gateway (a
+plugin only ever talks to a trusted, same-origin VadeVault server gateway (a
 reverse proxy that does not issue cross-origin redirects), residual risk is low;
 the implementation includes a verification step characterizing `requestUrl`'s
 redirect behavior, and this is documented rather than silently assumed.
@@ -159,7 +159,7 @@ works on Android.
 ## CouchDB boundary (production vs. tests)
 
 Production/UI code never opens a direct CouchDB connection — it only ever reaches
-`obsyncian-server`. This is enforced structurally: the sync engine
+VadeVault server. This is enforced structurally: the sync engine
 (`LocalDatabase`, `Replicator`) depends solely on an injected `PouchDB.Database`
 handle, and the only production factory that builds a remote handle
 (`createRemotePouch`) builds a **gateway** URL. There is no code path from `src/`
@@ -172,9 +172,9 @@ against real CouchDB without a gateway. Responsibilities split across repos:
 
 - **Plugin integration tests** — engine ↔ real CouchDB directly: proves *our*
   replication logic is correct.
-- **Server integration tests** (in `obsyncian-server`) — replication *through the
+- **Server integration tests** (in the VadeVault server) — replication *through the
   gateway*, plus cross-vault isolation: proves the gateway's auth/routing.
-- **Manual E2E** — plugin ↔ `obsyncian-server` ↔ CouchDB, the full path, run as a
+- **Manual E2E** — plugin ↔ VadeVault server ↔ CouchDB, the full path, run as a
   cross-repo human check once the server's gateway phase is available.
 
 ## Scaffold
@@ -195,7 +195,7 @@ detection out of the box. Rejected alternatives: raw CouchDB HTTP protocol
 ## Project structure
 
 ```
-obsyncian/
+vadevault/
 ├── manifest.json            # plugin id, name, version, minAppVersion
 ├── package.json             # + pouchdb-core, pouchdb-adapter-idb,
 │                            #   pouchdb-replication, transform-pouch, diff-match-patch
@@ -335,7 +335,7 @@ trust boundaries are treated explicitly:
 
 - **The access token is stored at rest in plaintext (documented, revocable).**
   Obsidian persists plugin settings via `saveData()` to
-  `.obsidian/plugins/obsyncian/data.json`; the vault location and the access
+  `.obsidian/plugins/vadevault/data.json`; the vault location and the access
   token live there unencrypted. This matters because a sync plugin's users often also
   sync `.obsidian/` (git, Dropbox, iCloud, another plugin), which would carry the
   token along. We deliberately do **not** encrypt it with a user passphrase:
@@ -343,9 +343,9 @@ trust boundaries are treated explicitly:
   so the decryption key would have to live locally too — encryption theater that
   also breaks the zero-friction UX. Instead we rely on the token's server-side
   properties — it is **per-vault, hashed server-side, and revocable/rotatable**
-  (see `obsyncian-server`) — so leakage is *recoverable* (rotate the token)
+  (see the VadeVault server) — so leakage is *recoverable* (rotate the token)
   rather than catastrophic. The settings UI and README warn about the plaintext
-  storage and recommend excluding `.obsidian/plugins/obsyncian/data.json` from any
+  storage and recommend excluding `.obsidian/plugins/vadevault/data.json` from any
   external sync. Errors surfaced to the UI/log are scrubbed so they never echo the
   token.
 
@@ -373,7 +373,7 @@ directly; only the integration suite does, via injection.
   the real `Replicator`/`LocalDatabase` — push/pull a note, verify live change
   propagation, simulate a conflict and assert resolution. This is the *only* code
   that talks to CouchDB directly, and it lives under `tests/`.
-- **Manual E2E:** the real plugin against a running `obsyncian-server` (its
+- **Manual E2E:** the real plugin against a running VadeVault server (its
   docker-compose + a provisioned vault + credential), two vaults on one account —
   create/edit/delete/rename, offline-then-reconnect. Depends on the server's
   gateway phase being available; the automated integration suite gives confidence
@@ -407,7 +407,7 @@ bare `X.Y.Z` tag. Users install the release with BRAT.
   sync of markdown notes via the gateway, with loop suppression and basic
   last-write-wins conflict handling. Verified by the automated integration suite
   (engine ↔ docker CouchDB) and, once the server's gateway phase is available,
-  dogfooded end-to-end (two vaults ↔ `obsyncian-server`) before adding complexity.
+  dogfooded end-to-end (two vaults ↔ VadeVault server) before adding complexity.
 - **Subsequent releases:** milestones 4 (chunking + binaries), 5 (conflict UI),
   6 (encryption), 7 (hardening) layered on incrementally.
 
