@@ -8,9 +8,9 @@ updates:
       # Tracks the Node major in Obsidian's Electron, not the latest Node.
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
-      # typescript-eslint supports only TypeScript below 6.1.
+      # Stay on TypeScript 5 until typescript-eslint supports TypeScript 7.
       - dependency-name: "typescript"
-        versions: [">=6.1.0"]
+        update-types: ["version-update:semver-major"]
     groups:
       eslint:
         patterns:
