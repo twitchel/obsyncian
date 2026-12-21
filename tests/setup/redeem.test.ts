@@ -1,10 +1,10 @@
 import { describe, it, expect, vi } from "vitest";
 import { redeemSetupCode, SetupLink, HttpPost } from "../../src/setup/redeem";
 
-const CODE = "osc_abcdefghijklmnopqrstuvwxyzabcdef".replace(/[^a-z2-7_]/g, "a");
-const LOC = "https://sync.example.com/v/ovault1";
-const TOKEN = "obs_cred1_secretvalue";
-const link: SetupLink = { location: LOC, code: CODE, host: "sync.example.com", insecure: false };
+const CODE = "vvs_abcdefghijklmnopqrstuvwxyzabcdef".replace(/[^a-z2-7_]/g, "a");
+const LOC = "https://vadevault.example.com/v/ovault1";
+const TOKEN = "vvt_cred1_secretvalue";
+const link: SetupLink = { location: LOC, code: CODE, host: "vadevault.example.com", insecure: false };
 
 const ok = (body: unknown): HttpPost => async () => ({ status: 200, json: body });
 const status = (s: number): HttpPost => async () => ({ status: s, json: { error: "x" } });
@@ -13,7 +13,7 @@ describe("redeemSetupCode", () => {
   it("posts the code to the origin's redeem route and returns the values", async () => {
     const post = vi.fn<HttpPost>(async () => ({ status: 200, json: { location: LOC, token: TOKEN, label: "Phone" } }));
     const r = await redeemSetupCode(link, post);
-    expect(post).toHaveBeenCalledWith("https://sync.example.com/api/setup/redeem", { code: CODE });
+    expect(post).toHaveBeenCalledWith("https://vadevault.example.com/api/setup/redeem", { code: CODE });
     expect(r).toEqual({ ok: true, location: LOC, token: TOKEN });
   });
 

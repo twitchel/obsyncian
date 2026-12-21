@@ -50,7 +50,7 @@ export class ObsyncianSettingTab extends PluginSettingTab {
 
     new Setting(containerEl)
       .setName("Vault location")
-      .setDesc("The vault location from your Obsyncian server, e.g. https://sync.example.com/v/<vault id>.")
+      .setDesc("The vault location from your Obsyncian server, e.g. https://vadevault.example.com/v/<vault id>.")
       .addText((t) =>
         t.setValue(this.plugin.settings.vaultLocation).onChange(async (v) => {
           this.plugin.settings.vaultLocation = v.trim();
@@ -61,7 +61,7 @@ export class ObsyncianSettingTab extends PluginSettingTab {
 
     new Setting(containerEl)
       .setName("Access token")
-      .setDesc("The access token issued for this vault. It starts with obs_.")
+      .setDesc("The access token issued for this vault. It starts with vvt_.")
       .addText((t) => {
         t.inputEl.type = "password";
         t.setValue(this.plugin.settings.accessToken).onChange(async (v) => {

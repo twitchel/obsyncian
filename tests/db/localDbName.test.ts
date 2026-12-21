@@ -2,7 +2,7 @@
 import { describe, it, expect } from "vitest";
 import { localDbName } from "../../src/db/localDbName";
 
-const loc = (id: string) => `https://sync.example.com/v/${id}`;
+const loc = (id: string) => `https://vadevault.example.com/v/${id}`;
 
 describe("localDbName", () => {
   it("includes the app id and the vault id", () => {
@@ -28,6 +28,6 @@ describe("localDbName", () => {
 
   it("returns null for an empty or invalid location", () => {
     expect(localDbName("a", "")).toBeNull();
-    expect(localDbName("a", "https://sync.example.com/other")).toBeNull();
+    expect(localDbName("a", "https://vadevault.example.com/other")).toBeNull();
   });
 });

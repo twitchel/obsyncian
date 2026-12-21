@@ -2,8 +2,8 @@
 import { describe, it, expect } from "vitest";
 import { DEFAULT_SETTINGS, remoteUrlFor, settingsError, isInsecureRemote } from "../src/settings";
 
-const TOKEN = "obs_ocred123_sEcret-_Value9";
-const base = { vaultLocation: "https://sync.example.com/v/ovault123", accessToken: TOKEN };
+const TOKEN = "vvt_ocred123_sEcret-_Value9";
+const base = { vaultLocation: "https://vadevault.example.com/v/ovault123", accessToken: TOKEN };
 
 describe("settings", () => {
   it("has empty defaults", () => {
@@ -13,24 +13,24 @@ describe("settings", () => {
 
 describe("remoteUrlFor", () => {
   it("returns a good location as it is", () => {
-    expect(remoteUrlFor(base)).toBe("https://sync.example.com/v/ovault123");
+    expect(remoteUrlFor(base)).toBe("https://vadevault.example.com/v/ovault123");
   });
 
   it("drops a trailing slash", () => {
-    expect(remoteUrlFor({ ...base, vaultLocation: "https://sync.example.com/v/ovault123/" })).toBe(
-      "https://sync.example.com/v/ovault123"
+    expect(remoteUrlFor({ ...base, vaultLocation: "https://vadevault.example.com/v/ovault123/" })).toBe(
+      "https://vadevault.example.com/v/ovault123"
     );
   });
 
   it("drops a query string and a fragment", () => {
-    expect(remoteUrlFor({ ...base, vaultLocation: "https://sync.example.com/v/ovault123?x=1#f" })).toBe(
-      "https://sync.example.com/v/ovault123"
+    expect(remoteUrlFor({ ...base, vaultLocation: "https://vadevault.example.com/v/ovault123?x=1#f" })).toBe(
+      "https://vadevault.example.com/v/ovault123"
     );
   });
 
   it("removes userinfo so it cannot reach an error Notice", () => {
-    expect(remoteUrlFor({ ...base, vaultLocation: "https://u:s3cret@sync.example.com/v/ovault123" })).toBe(
-      "https://sync.example.com/v/ovault123"
+    expect(remoteUrlFor({ ...base, vaultLocation: "https://u:s3cret@vadevault.example.com/v/ovault123" })).toBe(
+      "https://vadevault.example.com/v/ovault123"
     );
   });
 
@@ -64,13 +64,13 @@ describe("settingsError", () => {
   });
 
   it("rejects a value that is not an absolute http(s) URL", () => {
-    for (const v of ["sync.example.com/v/ov1", "ftp://h.example.com/v/ov1", "not a url"]) {
+    for (const v of ["vadevault.example.com/v/ov1", "ftp://h.example.com/v/ov1", "not a url"]) {
       expect(settingsError({ ...base, vaultLocation: v })).toMatch(/vault location/i);
     }
   });
 
   it("accepts http to a remote host", () => {
-    expect(settingsError({ ...base, vaultLocation: "http://sync.example.com/v/ov1" })).toBeNull();
+    expect(settingsError({ ...base, vaultLocation: "http://vadevault.example.com/v/ov1" })).toBeNull();
   });
 
   it("asks for an http:// or https:// URL", () => {
@@ -102,8 +102,8 @@ describe("settingsError", () => {
     expect(msg).not.toContain("s3cret");
   });
 
-  it("rejects an access token that is not obs_<id>_<secret>", () => {
-    for (const t of ["abc", "obs_", "obs_id", "obs__secret", "obs_id_", "xyz_id_secret", "obs_id_sec ret"]) {
+  it("rejects an access token that is not vvt_<id>_<secret>", () => {
+    for (const t of ["abc", "vvt_", "vvt_id", "vvt__secret", "vvt_id_", "xyz_id_secret", "vvt_id_sec ret", "abc_id_secret"]) {
       expect(settingsError({ ...base, accessToken: t })).toMatch(/access token/i);
     }
   });
@@ -111,12 +111,12 @@ describe("settingsError", () => {
 
 describe("isInsecureRemote", () => {
   it("is true for http to a remote host", () => {
-    expect(isInsecureRemote("http://sync.example.com/v/ov1")).toBe(true);
+    expect(isInsecureRemote("http://vadevault.example.com/v/ov1")).toBe(true);
   });
 
   it("is false for https and for loopback http", () => {
     for (const v of [
-      "https://sync.example.com/v/ov1",
+      "https://vadevault.example.com/v/ov1",
       "http://localhost:8080/v/ov1",
       "http://127.0.0.1:8080/v/ov1",
       "http://[::1]:8080/v/ov1",

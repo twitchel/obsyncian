@@ -1,7 +1,7 @@
 // src/setup/setupLink.ts
 import { isInsecureRemote, settingsError } from "../settings";
 
-// A validated obsidian://obsyncian-setup link.
+// A validated obsidian://vadevault-setup link.
 export interface SetupLink {
   location: string;
   code: string;
@@ -13,11 +13,11 @@ export interface SetupLink {
 
 export type ParsedSetupLink = { ok: true; link: SetupLink } | { ok: false; error: string };
 
-// osc_ + 20 random bytes as lowercase base32 (RFC 4648, no padding).
-export const SETUP_CODE_PATTERN = /^osc_[a-z2-7]{32}$/;
+// vvs_ + 20 random bytes as lowercase base32 (RFC 4648, no padding).
+export const SETUP_CODE_PATTERN = /^vvs_[a-z2-7]{32}$/;
 
 // Placeholder that satisfies the token rule, so settingsError judges the location alone.
-const PLACEHOLDER_TOKEN = "obs_x_x";
+const PLACEHOLDER_TOKEN = "vvt_x_x";
 
 // Validate the query of the protocol action before any network call. Errors are
 // fixed text: the location and the code can hold secrets and must not be echoed.

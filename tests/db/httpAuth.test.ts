@@ -3,7 +3,7 @@ import { describe, it, expect, vi } from "vitest";
 import { sameOrigin, authHeadersFor, bearerFetch } from "../../src/db/httpAuth";
 
 const LOC = "https://h.example.com/v/ovault1";
-const TOKEN = "obs_c1_secret";
+const TOKEN = "vvt_c1_secret";
 
 describe("sameOrigin", () => {
   it("matches same scheme+host+port", () => {

@@ -1,7 +1,7 @@
 // src/settings.ts
 export interface ObsyncianSettings {
   vaultLocation: string; // <BASE_URL>/v/<vaultId>, copied from the server portal
-  accessToken: string; // obs_<credId>_<secret>, shown once by the server portal
+  accessToken: string; // vvt_<credId>_<secret>, shown once by the server portal
 }
 
 export const DEFAULT_SETTINGS: ObsyncianSettings = {
@@ -12,7 +12,7 @@ export const DEFAULT_SETTINGS: ObsyncianSettings = {
 // Vault ids are opaque tokens issued by the server; anything outside this set
 // is either a typo or an attempt to reshape the gateway URL.
 const VAULT_ID_PATTERN = /^[A-Za-z0-9._~-]+$/;
-const ACCESS_TOKEN_PATTERN = /^obs_[A-Za-z0-9]+_[A-Za-z0-9_-]+$/;
+const ACCESS_TOKEN_PATTERN = /^vvt_[A-Za-z0-9]+_[A-Za-z0-9_-]+$/;
 
 // The remote replication endpoint is the obsyncian-server gateway, never CouchDB.
 // The result keeps the origin and the /v/<id> path only. Userinfo, query and
@@ -37,10 +37,10 @@ export function settingsError(settings: ObsyncianSettings): string | null {
   try {
     u = new URL(location);
   } catch {
-    return "Vault location must be a full URL, e.g. https://sync.example.com/v/<vault id>.";
+    return "Vault location must be a full URL, e.g. https://vadevault.example.com/v/<vault id>.";
   }
   if (u.protocol !== "http:" && u.protocol !== "https:") {
-    return "Vault location must be a full URL, e.g. https://sync.example.com/v/<vault id>.";
+    return "Vault location must be a full URL, e.g. https://vadevault.example.com/v/<vault id>.";
   }
   // Fixed message: never echo the value, it holds a secret.
   if (u.username || u.password) {
@@ -50,7 +50,7 @@ export function settingsError(settings: ObsyncianSettings): string | null {
     return "Vault location must end in /v/<vault id>, as the server portal shows it.";
   }
   if (!ACCESS_TOKEN_PATTERN.test(settings.accessToken)) {
-    return "Access token must look like obs_<id>_<secret>, as the server portal shows it.";
+    return "Access token must look like vvt_<id>_<secret>, as the server portal shows it.";
   }
   return null;
 }
