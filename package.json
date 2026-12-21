@@ -19,7 +19,7 @@
     "pouchdb"
   ],
   "author": "Daniel Jones",
-  "license": "MIT",
+  "license": "GPL-3.0-or-later",
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@types/node": "^26.6.12",
