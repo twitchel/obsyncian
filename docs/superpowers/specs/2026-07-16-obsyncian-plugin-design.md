@@ -47,11 +47,11 @@ Plugin settings are therefore **server-oriented, not CouchDB-oriented**. There a
 two values:
 
 - **Vault location** — `<BASE_URL>/v/<vaultId>`, e.g.
-  `https://sync.example.com/v/<vault id>`. The path must be exactly `/v/<id>`,
+  `https://vadevault.example.com/v/<vault id>`. The path must be exactly `/v/<id>`,
   where the id uses only the opaque id characters. The value must not hold a user
   name or password. The plugin keeps the origin and the `/v/<id>` path and drops
   any query or fragment.
-- **Access token** — `obs_<credId>_<secret>`, the per-vault credential issued by
+- **Access token** — `vvt_<credId>_<secret>`, the per-vault credential issued by
   the server (not CouchDB admin credentials). The server shows it once.
 
 The remote replication URL is the vault location. The plugin sends the token as
@@ -82,18 +82,18 @@ ways give the plugin the same two values, and sync is the same after that.
 The server shows a QR code and an "Open in Obsidian" link. Both hold this URI:
 
 ```
-obsidian://obsyncian-setup?v=1&location=<url-encoded location>&code=<setup code>
+obsidian://vadevault-setup?v=1&location=<url-encoded location>&code=<setup code>
 ```
 
 The link never carries the access token. It carries a single-use **setup code**.
 The plugin trades the code for the location and the token at the server, then runs
 Test connection. The plugin registers the action with
-`registerObsidianProtocolHandler("obsyncian-setup", …)`.
+`registerObsidianProtocolHandler("vadevault-setup", …)`.
 
 | Part | Value |
 | --- | --- |
 | Scheme | `obsidian://` |
-| Action | `obsyncian-setup` |
+| Action | `vadevault-setup` |
 | `v` | `1`, the format version. The plugin rejects an unknown `v`. |
 | `location` | The vault location, encoded with `encodeURIComponent`. |
 | `code` | The setup code. |

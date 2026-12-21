@@ -36,7 +36,7 @@ export default class ObsyncianPlugin extends Plugin {
   async onload(): Promise<void> {
     await this.loadSettings();
     this.addSettingTab(new ObsyncianSettingTab(this.app, this));
-    this.registerObsidianProtocolHandler("obsyncian-setup", (params) =>
+    this.registerObsidianProtocolHandler("vadevault-setup", (params) =>
       handleSetupLink(this, params)
     );
 

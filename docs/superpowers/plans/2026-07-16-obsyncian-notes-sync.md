@@ -1700,20 +1700,20 @@ describe("settings", () => {
 
   it("remoteUrlFor builds the gateway URL, trimming trailing slash", () => {
     expect(
-      remoteUrlFor({ serverUrl: "https://sync.example.com/", vaultId: "v-123", syncUsername: "", syncPassword: "" })
-    ).toBe("https://sync.example.com/db/v-123");
+      remoteUrlFor({ serverUrl: "https://vadevault.example.com/", vaultId: "v-123", syncUsername: "", syncPassword: "" })
+    ).toBe("https://vadevault.example.com/db/v-123");
     expect(
-      remoteUrlFor({ serverUrl: "https://sync.example.com", vaultId: "abc", syncUsername: "", syncPassword: "" })
-    ).toBe("https://sync.example.com/db/abc");
+      remoteUrlFor({ serverUrl: "https://vadevault.example.com", vaultId: "abc", syncUsername: "", syncPassword: "" })
+    ).toBe("https://vadevault.example.com/db/abc");
   });
 });
 
 describe("isInsecureServerUrl", () => {
   it("flags cleartext http to a remote host", () => {
-    expect(isInsecureServerUrl("http://sync.example.com")).toBe(true);
+    expect(isInsecureServerUrl("http://vadevault.example.com")).toBe(true);
   });
   it("allows https", () => {
-    expect(isInsecureServerUrl("https://sync.example.com")).toBe(false);
+    expect(isInsecureServerUrl("https://vadevault.example.com")).toBe(false);
   });
   it("exempts loopback http for local dev", () => {
     expect(isInsecureServerUrl("http://localhost:8080")).toBe(false);
@@ -1737,7 +1737,7 @@ Expected: FAIL — cannot find module `../src/settings`.
 ```ts
 // src/settings.ts
 export interface ObsyncianSettings {
-  serverUrl: string; // obsyncian-server base URL, e.g. https://sync.example.com
+  serverUrl: string; // obsyncian-server base URL, e.g. https://vadevault.example.com
   vaultId: string; // opaque vault id issued by the server
   syncUsername: string; // issued sync credential (username)
   syncPassword: string; // issued sync credential (password)
@@ -2018,7 +2018,7 @@ export class ObsyncianSettingTab extends PluginSettingTab {
 
     new Setting(containerEl)
       .setName("Server URL")
-      .setDesc("Your Obsyncian server, e.g. https://sync.example.com")
+      .setDesc("Your Obsyncian server, e.g. https://vadevault.example.com")
       .addText((t) =>
         t
           .setValue(this.plugin.settings.serverUrl)

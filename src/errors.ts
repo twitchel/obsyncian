@@ -15,5 +15,5 @@ export function scrubError(e: unknown, secrets: string[]): string {
   return text
     .replace(/(\w+:\/\/)[^/\s@]*@/g, "$1[redacted]@")
     .replace(/\b(Basic|Bearer)\s+[^\s,;"']+/gi, "$1 [redacted]")
-    .replace(/\bosc_[a-z2-7]+/g, "osc_[redacted]");
+    .replace(/\bvvs_[a-z2-7]+/g, "vvs_[redacted]");
 }

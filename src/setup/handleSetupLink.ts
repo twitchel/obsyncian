@@ -26,7 +26,7 @@ const post: HttpPost = async (url, body) => {
   return { status: res.status, json };
 };
 
-// Protocol handler for obsidian://obsyncian-setup.
+// Protocol handler for obsidian://vadevault-setup.
 export function handleSetupLink(plugin: ObsyncianPlugin, params: Record<string, string>): void {
   const parsed = parseSetupLink(params);
   if (!parsed.ok) {

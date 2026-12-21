@@ -26,7 +26,7 @@ By hand:
 
 1. Create a vault on your Obsyncian server. The server web UI shows the
    **vault location** (`https://<host>/v/<vault id>`) and the **access token**
-   (`obs_<id>_<secret>`). The server shows the token once.
+   (`vvt_<id>_<secret>`). The server shows the token once.
 2. In Obsidian: Settings → Obsyncian, paste the **Vault location** and the
    **Access token**.
 3. Press **Test connection**, then **Restart sync**.

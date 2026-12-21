@@ -27,9 +27,9 @@ describe("scrubError", () => {
 
 describe("scrubError setup codes", () => {
   it("removes a setup code", () => {
-    const code = "osc_" + "abcdefghijklmnopqrstuvwxyz234567";
+    const code = "vvs_" + "abcdefghijklmnopqrstuvwxyz234567";
     const out = scrubError(new Error(`redeem ${code} failed`), []);
     expect(out).not.toContain(code);
-    expect(out).toContain("osc_[redacted]");
+    expect(out).toContain("vvs_[redacted]");
   });
 });

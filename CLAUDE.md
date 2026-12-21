@@ -86,7 +86,7 @@ replication, revisions, and conflict detection — we build only the Obsidian gl
 **Connection model.** The plugin's sole backend is the `obsyncian-server` gateway (a
 sibling repo): an authenticating reverse proxy that speaks the CouchDB replication
 protocol at the **vault location** `<BASE_URL>/v/<vaultId>`. Settings are therefore
-server-oriented: the vault location and the **access token** `obs_<credId>_<secret>`.
+server-oriented: the vault location and the **access token** `vvt_<credId>_<secret>`.
 There is no separate vault id and no raw-CouchDB option in the UI. Plain `http` is
 accepted; a remote `http` host shows a non-blocking warning (`isInsecureRemote`). The
 remote handle uses `skip_setup: true` because the access token cannot create
@@ -95,7 +95,7 @@ needs an Obsidian reload.
 
 **Two ways to connect.** Way A (shipped): paste the location and the token into
 Settings › Obsyncian. Way B (pending, #13): a QR code or "Open in Obsidian" link,
-`obsidian://obsyncian-setup?v=1&location=<url-encoded location>&code=<setup code>`.
+`obsidian://vadevault-setup?v=1&location=<url-encoded location>&code=<setup code>`.
 The link carries a single-use setup code, never the token. The URI is a contract
 with `obsyncian-server`: change both repos together. See the spec.
 
