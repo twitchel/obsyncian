@@ -22,22 +22,22 @@ export class SetupConfirmModal extends Modal {
 
   onOpen(): void {
     const { contentEl } = this;
-    this.setTitle("Set up Obsyncian sync");
+    this.setTitle("Set up VadeVault sync");
 
     contentEl.createEl("p", { text: "This link connects this vault to the server:" });
-    contentEl.createEl("p", { text: this.link.host, cls: "obsyncian-setup-host" });
+    contentEl.createEl("p", { text: this.link.host, cls: "vadevault-setup-host" });
     contentEl.createEl("p", { text: "Only continue if you trust this server. It will receive and store your notes." });
 
     if (this.link.insecure) {
       contentEl.createEl("p", {
         text: "This location uses http. The token and your notes travel unencrypted.",
-        cls: "obsyncian-setup-warning",
+        cls: "vadevault-setup-warning",
       });
     }
     if (this.replacing) {
       contentEl.createEl("p", {
         text: "Confirming replaces the vault location and access token that this vault uses now.",
-        cls: "mod-warning obsyncian-setup-replace",
+        cls: "mod-warning vadevault-setup-replace",
       });
     }
     this.statusEl = contentEl.createEl("p", { cls: "setting-item-description" });

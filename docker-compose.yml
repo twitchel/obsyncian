@@ -1,4 +1,4 @@
-# INTEGRATION TEST SUITE ONLY. Production is owned by the obsyncian-server repo,
+# INTEGRATION TEST SUITE ONLY. Production is owned by the server repo,
 # and the plugin talks only to that server's gateway (never CouchDB directly).
 # This raw CouchDB exists so the opt-in integration tests can exercise the sync
 # engine against a real CouchDB. It is not a manual-testing target.

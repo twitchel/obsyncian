@@ -34,7 +34,7 @@ export class VaultWriter {
     // absolute paths and dot-folders. Drop-and-log; never write.
     const safePath = normalizeVaultPath(doc.path);
     if (safePath === null) {
-      console.warn(`Obsyncian: dropped doc with unsafe path: ${JSON.stringify(doc.path)}`);
+      console.warn(`VadeVault: dropped doc with unsafe path: ${JSON.stringify(doc.path)}`);
       return;
     }
 
@@ -47,7 +47,7 @@ export class VaultWriter {
     // local edits on every pass.
     if (safePath !== doc.path || doc._id !== doc.path) {
       console.warn(
-        `Obsyncian: dropped doc with non-canonical path or mismatched id: ` +
+        `VadeVault: dropped doc with non-canonical path or mismatched id: ` +
           `${JSON.stringify(doc._id)} / ${JSON.stringify(doc.path)}`
       );
       return;

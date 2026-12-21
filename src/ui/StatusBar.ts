@@ -4,18 +4,18 @@ import { SyncStatus } from "../db/Replicator";
 export function statusText(status: SyncStatus): string {
   switch (status) {
     case "connecting":
-      return "⟳ Obsyncian: Connecting";
+      return "⟳ VadeVault: Connecting";
     case "active":
-      return "⟳ Obsyncian: Syncing";
+      return "⟳ VadeVault: Syncing";
     case "paused":
-      return "✓ Obsyncian: Synced";
+      return "✓ VadeVault: Synced";
     case "error":
-      return "⚠ Obsyncian: Error";
+      return "⚠ VadeVault: Error";
     case "fatal":
-      return "⚠ Obsyncian: Stopped";
+      return "⚠ VadeVault: Stopped";
     case "idle":
     default:
-      return "○ Obsyncian: Idle";
+      return "○ VadeVault: Idle";
   }
 }
 

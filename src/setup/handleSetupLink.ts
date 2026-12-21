@@ -1,6 +1,6 @@
 // src/setup/handleSetupLink.ts
 import { Notice, requestUrl } from "obsidian";
-import type ObsyncianPlugin from "../main";
+import type VadeVaultPlugin from "../main";
 import { scrubError } from "../errors";
 import { createRemotePouch } from "../db/createPouch";
 import { Replicator } from "../db/Replicator";
@@ -27,10 +27,10 @@ const post: HttpPost = async (url, body) => {
 };
 
 // Protocol handler for obsidian://vadevault-setup.
-export function handleSetupLink(plugin: ObsyncianPlugin, params: Record<string, string>): void {
+export function handleSetupLink(plugin: VadeVaultPlugin, params: Record<string, string>): void {
   const parsed = parseSetupLink(params);
   if (!parsed.ok) {
-    new Notice(`Obsyncian: ${parsed.error}`);
+    new Notice(`VadeVault: ${parsed.error}`);
     return;
   }
   const { link } = parsed;
@@ -40,7 +40,7 @@ export function handleSetupLink(plugin: ObsyncianPlugin, params: Record<string, 
     const result = await redeemSetupCode(link, post, { signal });
     if (!result.ok) {
       // A cancel closes the modal itself; the message still tells the user the state.
-      new Notice(`Obsyncian: ${result.message}`, 10_000);
+      new Notice(`VadeVault: ${result.message}`, 10_000);
       return;
     }
     if (signal.aborted) return;
@@ -52,13 +52,13 @@ export function handleSetupLink(plugin: ObsyncianPlugin, params: Record<string, 
     const test = await testConnection(plugin);
     // A new location needs a reload: the local database is named per vault location.
     new Notice(
-      `Obsyncian: ${test}. Reload Obsidian to start syncing with this vault location.`,
+      `VadeVault: ${test}. Reload Obsidian to start syncing with this vault location.`,
       10_000
     );
   }).open();
 }
 
-async function testConnection(plugin: ObsyncianPlugin): Promise<string> {
+async function testConnection(plugin: VadeVaultPlugin): Promise<string> {
   try {
     const remote = createRemotePouch(plugin.settings);
     const r = await new Replicator(remote, remote).testConnection();

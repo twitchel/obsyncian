@@ -16,7 +16,7 @@ async function waitFor(fn: () => Promise<boolean>, timeoutMs = 15000): Promise<v
 }
 
 describe("integration: replication through CouchDB", () => {
-  const dbName = `obsyncian_it_${Date.now()}`;
+  const dbName = `vadevault_it_${Date.now()}`;
   let remote: ReturnType<typeof createHttpPouch>;
 
   beforeAll(async () => {

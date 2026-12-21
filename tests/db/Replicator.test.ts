@@ -132,7 +132,7 @@ describe("Replicator", () => {
       const last = t.events[t.events.length - 1];
       expect(last[0]).toBe("fatal");
       expect(last[1]).toBe(
-        "The server rejected the access token. It may be revoked or rotated. Get a new token from the vault page in the obsyncian-server web UI."
+        "The server rejected the access token. It may be revoked or rotated. Get a new token from the vault page in the server web UI."
       );
       expect(last[1]).not.toMatch(/username|password|credential|vault id|server url/i);
     });

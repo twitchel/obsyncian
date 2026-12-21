@@ -3,7 +3,7 @@ import PouchDB from "pouchdb-core";
 import idb from "pouchdb-adapter-idb";
 import http from "pouchdb-adapter-http";
 import replication from "pouchdb-replication";
-import { ObsyncianSettings, remoteUrlFor } from "../settings";
+import { VadeVaultSettings, remoteUrlFor } from "../settings";
 import { obsidianFetch } from "./obsidianFetch";
 import { bearerFetch } from "./httpAuth";
 
@@ -13,10 +13,10 @@ export function createLocalPouch(name: string): PouchDB.Database {
   return new PouchDB(name, { adapter: "idb" });
 }
 
-// Remote handle for the obsyncian-server gateway. Routes HTTP through Obsidian's
+// Remote handle for the server gateway. Routes HTTP through Obsidian's
 // requestUrl (bypasses CORS) and never probe-creates the DB (the sync credential
 // cannot create databases — vaults are admin-provisioned server-side).
-export function createRemotePouch(settings: ObsyncianSettings): PouchDB.Database {
+export function createRemotePouch(settings: VadeVaultSettings): PouchDB.Database {
   const url = remoteUrlFor(settings);
 
   // Attaches the Bearer token only for requests to the vault location's origin.

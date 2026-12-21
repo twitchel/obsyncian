@@ -1,8 +1,8 @@
 // src/main.ts
 import { Notice, Plugin, TAbstractFile, TFile, TFolder } from "obsidian";
-import { DEFAULT_SETTINGS, ObsyncianSettings, settingsError } from "./settings";
+import { DEFAULT_SETTINGS, VadeVaultSettings, settingsError } from "./settings";
 import { localDbName } from "./db/localDbName";
-import { ObsyncianSettingTab } from "./SettingsTab";
+import { VadeVaultSettingTab } from "./SettingsTab";
 import { createLocalPouch, createRemotePouch } from "./db/createPouch";
 import { LocalDatabase } from "./db/LocalDatabase";
 import { Replicator } from "./db/Replicator";
@@ -20,8 +20,8 @@ function kindOf(f: TAbstractFile): VaultEntryKind {
   return f instanceof TFolder ? "folder" : "file";
 }
 
-export default class ObsyncianPlugin extends Plugin {
-  settings!: ObsyncianSettings;
+export default class VadeVaultPlugin extends Plugin {
+  settings!: VadeVaultSettings;
 
   // The one local handle: LocalDatabase and every replicator share it.
   private localPouch: PouchDB.Database | null = null;
@@ -35,7 +35,7 @@ export default class ObsyncianPlugin extends Plugin {
 
   async onload(): Promise<void> {
     await this.loadSettings();
-    this.addSettingTab(new ObsyncianSettingTab(this.app, this));
+    this.addSettingTab(new VadeVaultSettingTab(this.app, this));
     this.registerObsidianProtocolHandler("vadevault-setup", (params) =>
       handleSetupLink(this, params)
     );
@@ -46,7 +46,7 @@ export default class ObsyncianPlugin extends Plugin {
         setText: (t) => item.setText(t),
         setTooltip: (t) => (t ? item.setAttr("aria-label", t) : item.removeAttribute("aria-label")),
       },
-      (m) => new Notice(`Obsyncian: ${m}`)
+      (m) => new Notice(`VadeVault: ${m}`)
     );
     this.statusBar.update("idle");
 
@@ -92,7 +92,7 @@ export default class ObsyncianPlugin extends Plugin {
     );
 
     this.addCommand({
-      id: "obsyncian-restart-sync",
+      id: "restart-sync",
       name: "Restart sync",
       callback: () => this.restartSync(),
     });
@@ -132,7 +132,7 @@ export default class ObsyncianPlugin extends Plugin {
 
   private reportFailure(e: unknown): void {
     const detail = scrubError(e, this.secrets());
-    console.error(`Obsyncian: sync operation failed: ${detail}`);
+    console.error(`VadeVault: sync operation failed: ${detail}`);
     this.statusBar.update("error", detail);
   }
 
@@ -153,7 +153,7 @@ export default class ObsyncianPlugin extends Plugin {
       // has started filling it in and left it unusable.
       const started = this.settings.vaultLocation || this.settings.accessToken;
       this.statusBar.update(started ? "error" : "idle");
-      if (started) console.warn(`Obsyncian: sync not started — ${configError}`);
+      if (started) console.warn(`VadeVault: sync not started — ${configError}`);
       return;
     }
     const remote = createRemotePouch(this.settings);

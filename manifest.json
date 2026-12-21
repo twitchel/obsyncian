@@ -1,9 +1,10 @@
 {
-  "id": "obsyncian",
-  "name": "Obsyncian",
+  "id": "vadevault",
+  "name": "VadeVault",
   "version": "0.1.1",
   "minAppVersion": "1.4.0",
   "description": "Self-hosted vault sync via CouchDB live replication (notes-only, v0.1).",
   "author": "Daniel Jones",
+  "authorUrl": "https://github.com/vadevault",
   "isDesktopOnly": false
 }

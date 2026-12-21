@@ -63,7 +63,7 @@ export class VaultWatcher {
   private skipReserved(path: string): boolean {
     if (!isReservedDocId(path)) return false;
     console.warn(
-      `Obsyncian: not syncing ${JSON.stringify(path)} — paths starting with "_" ` +
+      `VadeVault: not syncing ${JSON.stringify(path)} — paths starting with "_" ` +
         `would form a reserved CouchDB document id.`
     );
     return true;

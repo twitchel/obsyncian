@@ -1,9 +1,9 @@
-# Obsyncian
+# VadeVault
 
 Self-hosted Obsidian vault sync via CouchDB live replication.
 
-Obsyncian embeds PouchDB in the plugin as a local mirror of your vault and
-replicates it continuously against an [`obsyncian-server`](https://github.com/twitchel/obsyncian-server)
+VadeVault embeds PouchDB in the plugin as a local mirror of your vault and
+replicates it continuously against an [VadeVault server](https://github.com/vadevault/server)
 gateway. v0.1 syncs markdown notes only.
 
 ## Install
@@ -13,21 +13,21 @@ Releases attach `main.js`, `manifest.json` and `styles.css` (when present).
 With BRAT:
 
 1. Install the BRAT plugin and open its settings.
-2. Choose **Add beta plugin** and enter `twitchel/obsyncian`.
-3. Enable Obsyncian in Settings → Community plugins.
+2. Choose **Add beta plugin** and enter `vadevault/obsidian-plugin`.
+3. Enable VadeVault in Settings → Community plugins.
 
 By hand:
 
 1. Download `main.js` and `manifest.json` from the latest release.
-2. Put them in `<vault>/.obsidian/plugins/obsyncian/`.
-3. Reload Obsidian and enable Obsyncian.
+2. Put them in `<vault>/.obsidian/plugins/vadevault/`.
+3. Reload Obsidian and enable VadeVault.
 
 ## Setup
 
-1. Create a vault on your Obsyncian server. The server web UI shows the
+1. Create a vault on your VadeVault server. The server web UI shows the
    **vault location** (`https://<host>/v/<vault id>`) and the **access token**
    (`vvt_<id>_<secret>`). The server shows the token once.
-2. In Obsidian: Settings → Obsyncian, paste the **Vault location** and the
+2. In Obsidian: Settings → VadeVault, paste the **Vault location** and the
    **Access token**.
 3. Press **Test connection**, then **Restart sync**.
 
@@ -41,10 +41,10 @@ plugin warns when a remote host uses it.
 ## Security
 
 - **The access token is stored unencrypted** in this plugin's
-  `data.json` (`.obsidian/plugins/obsyncian/data.json`, inside your vault).
+  `data.json` (`.obsidian/plugins/vadevault/data.json`, inside your vault).
   **Exclude that file from any external sync** (git, Dropbox, iCloud, other sync
   plugins) so your token does not travel with your notes. Tokens are
-  per-vault and revocable/rotatable on your Obsyncian server — if one leaks,
+  per-vault and revocable/rotatable on your VadeVault server — if one leaks,
   rotate it there.
 - **Use HTTPS.** Point the vault location at an `https://` server. The plugin
   warns in settings when a remote `http://` location would send your token in

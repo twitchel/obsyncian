@@ -6,7 +6,7 @@ const loc = (id: string) => `https://vadevault.example.com/v/${id}`;
 
 describe("localDbName", () => {
   it("includes the app id and the vault id", () => {
-    expect(localDbName("app1", loc("oabc"))).toBe("obsyncian-app1-oabc");
+    expect(localDbName("app1", loc("oabc"))).toBe("vadevault-app1-oabc");
   });
 
   it("changes when the server vault changes", () => {

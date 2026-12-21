@@ -61,7 +61,7 @@ is a design regression even if tests pass.
    exception on the data path is `requestUrl` inside `src/db/obsidianFetch.ts` /
    `createRemotePouch`.
 3. **No direct CouchDB from `src/`.** Production reaches CouchDB only through the
-   `obsyncian-server` gateway. Direct CouchDB connections exist solely in
+   `server` gateway. Direct CouchDB connections exist solely in
    `tests/helpers/httpPouch.ts` (`createHttpPouch`), injected into the real
    `Replicator`/`LocalDatabase`.
 4. **PouchDB handles are injected**, never constructed inside `LocalDatabase` or
@@ -83,21 +83,21 @@ PouchDB is embedded in the plugin as a local mirror of the vault; each note is o
 document. PouchDB's own `sync({ live: true, retry: true })` provides bidirectional
 replication, revisions, and conflict detection — we build only the Obsidian glue.
 
-**Connection model.** The plugin's sole backend is the `obsyncian-server` gateway (a
+**Connection model.** The plugin's sole backend is the VadeVault server gateway (a
 sibling repo): an authenticating reverse proxy that speaks the CouchDB replication
 protocol at the **vault location** `<BASE_URL>/v/<vaultId>`. Settings are therefore
 server-oriented: the vault location and the **access token** `vvt_<credId>_<secret>`.
 There is no separate vault id and no raw-CouchDB option in the UI. Plain `http` is
 accepted; a remote `http` host shows a non-blocking warning (`isInsecureRemote`). The
 remote handle uses `skip_setup: true` because the access token cannot create
-databases. The local database is `obsyncian-<appId>-<vaultId>`; a changed location
+databases. The local database is `vadevault-<appId>-<vaultId>`; a changed location
 needs an Obsidian reload.
 
 **Two ways to connect.** Way A (shipped): paste the location and the token into
-Settings › Obsyncian. Way B (pending, #13): a QR code or "Open in Obsidian" link,
+Settings › VadeVault. Way B (pending, #13): a QR code or "Open in Obsidian" link,
 `obsidian://vadevault-setup?v=1&location=<url-encoded location>&code=<setup code>`.
 The link carries a single-use setup code, never the token. The URI is a contract
-with `obsyncian-server`: change both repos together. See the spec.
+with the server repo: change both repos together. See the spec.
 
 **CORS.** PouchDB's `fetch` is routed through Obsidian's `requestUrl()` to bypass
 Electron renderer CORS. Because a custom `fetch` makes PouchDB's own `auth` option

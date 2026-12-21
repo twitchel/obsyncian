@@ -11,7 +11,7 @@ function describeConnectionError(e: unknown): string {
   switch (status) {
     case 401:
     case 403:
-      return "The server rejected the access token. It may be revoked or rotated. Get a new token from the vault page in the obsyncian-server web UI.";
+      return "The server rejected the access token. It may be revoked or rotated. Get a new token from the vault page in the server web UI.";
     case 404:
       return "The server cannot find the vault. Check the vault location.";
     default:
