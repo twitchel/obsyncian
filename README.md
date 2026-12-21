@@ -83,3 +83,7 @@ make test-integration   # needs a local CouchDB (docker compose up -d)
 
 The Release workflow checks that the files match the tag, runs `make ci`,
 and creates the GitHub release.
+
+## License
+
+VadeVault is free software under the GNU General Public License, version 3 or (at your option) any later version. See [`LICENSE`](LICENSE).
