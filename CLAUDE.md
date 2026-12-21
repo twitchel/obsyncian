@@ -19,7 +19,7 @@ redirect is still uncharacterised. Version 0.1.1 runs on Android.
 **Known gap:** notes under `_`-prefixed folders (`_templates/`) do not sync. CouchDB
 reserves `_`-prefixed document ids while the spec pins `_id` to the vault path;
 `isReservedDocId` skips them with a warning. Lifting this needs an id encoding — a
-v0.2 data-model decision.
+v0.3 data-model decision.
 
 ## Commands
 
