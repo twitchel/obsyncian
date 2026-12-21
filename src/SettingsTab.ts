@@ -1,9 +1,11 @@
 // src/SettingsTab.ts
-import { App, Notice, PluginSettingTab, Setting } from "obsidian";
+import { App, Notice, PluginSettingTab, SecretComponent, Setting } from "obsidian";
 import type VadeVaultPlugin from "./main";
-import { isInsecureRemote, settingsError } from "./settings";
+import { DEFAULT_ACCESS_TOKEN_SECRET_ID, isInsecureRemote, settingsError } from "./settings";
 import { createRemotePouch } from "./db/createPouch";
 import { Replicator } from "./db/Replicator";
+
+const SECRET_ID_PATTERN = /^[a-z0-9-]+$/;
 
 export class VadeVaultSettingTab extends PluginSettingTab {
   constructor(app: App, private plugin: VadeVaultPlugin) {
@@ -25,15 +27,13 @@ export class VadeVaultSettingTab extends PluginSettingTab {
     containerEl.empty();
     containerEl.createEl("h2", { text: "VadeVault" });
 
-    // Security notice: the access token is stored unencrypted in this plugin's
-    // data.json (inside the vault). Warn the user so they don't sync it around.
+    // Security notice: SecretStorage keeps the token out of the vault, but any
+    // plugin can read it by id.
     const warn = this.banner(containerEl, "vadevault-warning");
     warn.createEl("strong", { text: "Security: " });
     warn.appendText(
-      "Your access token is stored unencrypted in this plugin's " +
-        "data.json inside the vault. Exclude .obsidian/plugins/vadevault/data.json " +
-        "from any external sync (git, Dropbox, iCloud). If the token leaks, " +
-        "revoke it on your VadeVault server."
+      "Your access token is in Obsidian's secret storage, not in the vault. " +
+        "Other plugins can read it. If the token leaks, revoke it on your VadeVault server."
     );
 
     // Advisory only: never blocks save or sync.
@@ -59,16 +59,24 @@ export class VadeVaultSettingTab extends PluginSettingTab {
         })
       );
 
+    // The component gives a secret id, not the token. An empty choice falls back
+    // to the default id, as a load does.
     new Setting(containerEl)
       .setName("Access token")
       .setDesc("The access token issued for this vault. It starts with vvt_.")
-      .addText((t) => {
-        t.inputEl.type = "password";
-        t.setValue(this.plugin.settings.accessToken).onChange(async (v) => {
-          this.plugin.settings.accessToken = v.trim();
-          await this.plugin.saveSettings();
-        });
-      });
+      .addComponent((el) =>
+        new SecretComponent(this.app, el)
+          .setValue(this.plugin.settings.accessTokenSecretId)
+          .onChange(async (value) => {
+            // Ids are lowercase alphanumeric with dashes. A vvt_ token has "_", so
+            // this check keeps a token out of data.json.
+            if (value && !SECRET_ID_PATTERN.test(value)) return;
+            const id = value || DEFAULT_ACCESS_TOKEN_SECRET_ID;
+            this.plugin.settings.accessTokenSecretId = id;
+            this.plugin.settings.accessToken = this.plugin.secretStore()?.get(id) ?? "";
+            await this.plugin.saveSettings();
+          })
+      );
 
     new Setting(containerEl)
       .setName("Test connection")

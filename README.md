@@ -8,6 +8,8 @@ gateway. v0.1 syncs markdown notes only.
 
 ## Install
 
+VadeVault needs Obsidian 1.11.4 or later.
+
 Releases attach `main.js`, `manifest.json` and `styles.css` (when present).
 
 With BRAT:
@@ -27,8 +29,8 @@ By hand:
 1. Create a vault on your VadeVault server. The server web UI shows the
    **vault location** (`https://<host>/v/<vault id>`) and the **access token**
    (`vvt_<id>_<secret>`). The server shows the token once.
-2. In Obsidian: Settings → VadeVault, paste the **Vault location** and the
-   **Access token**.
+2. In Obsidian: Settings → VadeVault, paste the **Vault location** and enter
+   the **Access token**. Obsidian keeps the token in its secret storage.
 3. Press **Test connection**, then **Restart sync**.
 
 There are two ways to connect. This is way A: copy the two values and paste them.
@@ -40,12 +42,17 @@ plugin warns when a remote host uses it.
 
 ## Security
 
-- **The access token is stored unencrypted** in this plugin's
-  `data.json` (`.obsidian/plugins/vadevault/data.json`, inside your vault).
-  **Exclude that file from any external sync** (git, Dropbox, iCloud, other sync
-  plugins) so your token does not travel with your notes. Tokens are
-  per-vault and revocable/rotatable on your VadeVault server — if one leaks,
-  rotate it there.
+- **The access token is in Obsidian's secret storage**, not in the vault. The
+  plugin settings file (`.obsidian/plugins/vadevault/data.json`) holds only the
+  vault location and the secret id. A token from an older version moves there
+  on the first load. **Other plugins can read the secret storage**, so install
+  only plugins you trust. Tokens are per-vault and revocable/rotatable on your
+  VadeVault server — if one leaks, rotate it there. Obsidian has no way to
+  delete a secret, so revoke an old token on the server.
+- **Platform storage is not yet verified.** Where Obsidian keeps the secret on
+  Linux, macOS, Windows, Android and iOS, and whether Obsidian Sync copies it to
+  other devices, needs a device check. If it does not sync, enter the token on
+  each device.
 - **Use HTTPS.** Point the vault location at an `https://` server. The plugin
   warns in settings when a remote `http://` location would send your token in
   cleartext. It sends the token as `Authorization: Bearer`, and only to the

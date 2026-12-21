@@ -1,13 +1,32 @@
 // src/settings.ts
-export interface VadeVaultSettings {
+// The fields saved to data.json. The token is not one: it is in Obsidian's SecretStorage.
+export interface PersistedSettings {
   vaultLocation: string; // <BASE_URL>/v/<vaultId>, copied from the server portal
+  accessTokenSecretId: string; // SecretStorage id of the access token
+}
+
+// In memory: the persisted fields plus the token read from SecretStorage.
+export interface VadeVaultSettings extends PersistedSettings {
   accessToken: string; // vvt_<credId>_<secret>, shown once by the server portal
 }
 
+// Prefixed: SecretStorage ids can be shared by all plugins.
+export const DEFAULT_ACCESS_TOKEN_SECRET_ID = "vadevault-access-token";
+
 export const DEFAULT_SETTINGS: VadeVaultSettings = {
   vaultLocation: "",
+  accessTokenSecretId: DEFAULT_ACCESS_TOKEN_SECRET_ID,
   accessToken: "",
 };
+
+// The object for saveData(). Picks the persisted fields by name, so the token
+// and any other in-memory field never reach disk.
+export function toPersisted(settings: PersistedSettings): PersistedSettings {
+  return { vaultLocation: settings.vaultLocation, accessTokenSecretId: settings.accessTokenSecretId };
+}
+
+// The fields that settingsError and remoteUrlFor read.
+type Connection = Pick<VadeVaultSettings, "vaultLocation" | "accessToken">;
 
 // Vault ids are opaque tokens issued by the server; anything outside this set
 // is either a typo or an attempt to reshape the gateway URL.
@@ -19,7 +38,7 @@ const ACCESS_TOKEN_PATTERN = /^vvt_[A-Za-z0-9]+_[A-Za-z0-9_-]+$/;
 // fragment are dropped: userinfo would become part of the PouchDB database name
 // and could be echoed back in an error Notice, which the spec forbids.
 // Call settingsError first; an unvalidated value is returned unchanged.
-export function remoteUrlFor(settings: VadeVaultSettings): string {
+export function remoteUrlFor(settings: Connection): string {
   const parsed = parseLocation(settings.vaultLocation);
   if (!parsed) return settings.vaultLocation;
   return `${parsed.origin}/v/${parsed.vaultId}`;
@@ -28,7 +47,7 @@ export function remoteUrlFor(settings: VadeVaultSettings): string {
 // Why a configuration error, not a silent fallback: PouchDB treats a name that
 // is not an absolute http(s) URL as a LOCAL database, so a bare host would make
 // "Test connection" succeed against a local store without reaching any gateway.
-export function settingsError(settings: VadeVaultSettings): string | null {
+export function settingsError(settings: Connection): string | null {
   const location = settings.vaultLocation.trim();
   if (!location) return "Vault location is not set.";
   if (!settings.accessToken.trim()) return "Access token is not set.";

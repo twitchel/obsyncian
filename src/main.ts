@@ -1,6 +1,8 @@
 // src/main.ts
-import { Notice, Plugin, TAbstractFile, TFile, TFolder } from "obsidian";
-import { DEFAULT_SETTINGS, VadeVaultSettings, settingsError } from "./settings";
+import { Notice, Plugin, SecretStorage, TAbstractFile, TFile, TFolder } from "obsidian";
+import { VadeVaultSettings, settingsError, toPersisted } from "./settings";
+import type { SecretStore } from "./secrets/SecretStore";
+import { migrateToken, setAccessToken } from "./secrets/accessToken";
 import { localDbName } from "./db/localDbName";
 import { VadeVaultSettingTab } from "./SettingsTab";
 import { createLocalPouch, createRemotePouch } from "./db/createPouch";
@@ -180,11 +182,39 @@ export default class VadeVaultPlugin extends Plugin {
     this.startSync(this.localPouch);
   }
 
+  // Also moves a token left in data.json into SecretStorage.
   async loadSettings(): Promise<void> {
-    this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData());
+    const { settings, save } = migrateToken(await this.loadData(), this.secretStore());
+    this.settings = settings;
+    if (!save) return;
+    try {
+      await this.saveData(save);
+    } catch (e) {
+      // The token is now in both places. The next load saves again.
+      console.warn(`VadeVault: could not save settings after token migration: ${scrubError(e, this.secrets())}`);
+    }
   }
 
+  // Persisted fields only: the token stays out of data.json.
   async saveSettings(): Promise<void> {
-    await this.saveData(this.settings);
+    await this.saveData(toPersisted(this.settings));
+  }
+
+  // Stores the token in SecretStorage, reads it back, then saves the settings.
+  // False when the store fails; the old token stays in use.
+  async setAccessToken(token: string): Promise<boolean> {
+    if (!setAccessToken(this.settings, this.secretStore(), token)) return false;
+    await this.saveSettings();
+    return true;
+  }
+
+  // Adapter over app.secretStorage. Null if the app has none (below minAppVersion).
+  secretStore(): SecretStore | null {
+    const storage = (this.app as { secretStorage?: SecretStorage }).secretStorage;
+    if (!storage) return null;
+    return {
+      get: (id) => storage.getSecret(id),
+      set: (id, value) => storage.setSecret(id, value),
+    };
   }
 }
