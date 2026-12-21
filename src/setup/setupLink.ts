@@ -22,7 +22,7 @@ const PLACEHOLDER_TOKEN = "vvt_x_x";
 // Validate the query of the protocol action before any network call. Errors are
 // fixed text: the location and the code can hold secrets and must not be echoed.
 export function parseSetupLink(params: Record<string, string>): ParsedSetupLink {
-  if (params.v !== "1") return fail("This setup link has an unsupported version. Update Obsyncian or get a new link.");
+  if (params.v !== "1") return fail("This setup link has an unsupported version. Update VadeVault or get a new link.");
   const location = (params.location ?? "").trim();
   const code = params.code ?? "";
   if (!location) return fail("This setup link has no vault location.");

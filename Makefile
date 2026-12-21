@@ -1,4 +1,4 @@
-# Obsyncian task runner. CI invokes ONLY these targets; use them locally too.
+# VadeVault task runner. CI invokes ONLY these targets; use them locally too.
 .DEFAULT_GOAL := help
 .PHONY: help install lint typecheck test test-integration build check-bundle security check ci version release-check release
 

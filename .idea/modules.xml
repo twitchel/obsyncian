@@ -2,7 +2,7 @@
 <project version="4">
   <component name="ProjectModuleManager">
     <modules>
-      <module fileurl="file://$PROJECT_DIR$/.idea/obsyncian.iml" filepath="$PROJECT_DIR$/.idea/obsyncian.iml" />
+      <module fileurl="file://$PROJECT_DIR$/.idea/vadevault.iml" filepath="$PROJECT_DIR$/.idea/vadevault.iml" />
     </modules>
   </component>
 </project>

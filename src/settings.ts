@@ -1,10 +1,10 @@
 // src/settings.ts
-export interface ObsyncianSettings {
+export interface VadeVaultSettings {
   vaultLocation: string; // <BASE_URL>/v/<vaultId>, copied from the server portal
   accessToken: string; // vvt_<credId>_<secret>, shown once by the server portal
 }
 
-export const DEFAULT_SETTINGS: ObsyncianSettings = {
+export const DEFAULT_SETTINGS: VadeVaultSettings = {
   vaultLocation: "",
   accessToken: "",
 };
@@ -14,12 +14,12 @@ export const DEFAULT_SETTINGS: ObsyncianSettings = {
 const VAULT_ID_PATTERN = /^[A-Za-z0-9._~-]+$/;
 const ACCESS_TOKEN_PATTERN = /^vvt_[A-Za-z0-9]+_[A-Za-z0-9_-]+$/;
 
-// The remote replication endpoint is the obsyncian-server gateway, never CouchDB.
+// The remote replication endpoint is the server gateway, never CouchDB.
 // The result keeps the origin and the /v/<id> path only. Userinfo, query and
 // fragment are dropped: userinfo would become part of the PouchDB database name
 // and could be echoed back in an error Notice, which the spec forbids.
 // Call settingsError first; an unvalidated value is returned unchanged.
-export function remoteUrlFor(settings: ObsyncianSettings): string {
+export function remoteUrlFor(settings: VadeVaultSettings): string {
   const parsed = parseLocation(settings.vaultLocation);
   if (!parsed) return settings.vaultLocation;
   return `${parsed.origin}/v/${parsed.vaultId}`;
@@ -28,7 +28,7 @@ export function remoteUrlFor(settings: ObsyncianSettings): string {
 // Why a configuration error, not a silent fallback: PouchDB treats a name that
 // is not an absolute http(s) URL as a LOCAL database, so a bare host would make
 // "Test connection" succeed against a local store without reaching any gateway.
-export function settingsError(settings: ObsyncianSettings): string | null {
+export function settingsError(settings: VadeVaultSettings): string | null {
   const location = settings.vaultLocation.trim();
   if (!location) return "Vault location is not set.";
   if (!settings.accessToken.trim()) return "Access token is not set.";

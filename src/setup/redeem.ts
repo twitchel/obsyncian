@@ -14,7 +14,7 @@ export type RedeemResult =
 export const REDEEM_TIMEOUT_MS = 15_000;
 
 const MAY_BE_SPENT =
-  "The setup code may be spent. Get a new token in the server portal, or enter the location and token in Obsyncian settings.";
+  "The setup code may be spent. Get a new token in the server portal, or enter the location and token in VadeVault settings.";
 
 // Trade the setup code for the location and token. Nothing is saved here: the
 // caller saves only an ok result. Messages never hold the code or the token.
@@ -58,7 +58,7 @@ function checkResponse(link: SetupLink, res: { status: number; json: unknown }):
     return {
       ok: false,
       message:
-        "The setup code expired or was already used. Enter the location and token by hand in Obsyncian settings, or rotate the token in the server portal for a new QR code.",
+        "The setup code expired or was already used. Enter the location and token by hand in VadeVault settings, or rotate the token in the server portal for a new QR code.",
     };
   }
   if (res.status !== 200) {
@@ -66,7 +66,7 @@ function checkResponse(link: SetupLink, res: { status: number; json: unknown }):
   }
   const body = res.json as { location?: unknown; token?: unknown } | null;
   if (!body || typeof body !== "object" || typeof body.location !== "string" || typeof body.token !== "string") {
-    return { ok: false, message: "The server sent an answer that Obsyncian does not understand." };
+    return { ok: false, message: "The server sent an answer that VadeVault does not understand." };
   }
   // A server must not point the vault at a location the user did not confirm.
   if (body.location !== link.location) {

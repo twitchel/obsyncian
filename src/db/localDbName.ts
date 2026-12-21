@@ -9,5 +9,5 @@ import { vaultIdFor } from "../settings";
 export function localDbName(appId: string | undefined, vaultLocation: string): string | null {
   const vaultId = vaultIdFor(vaultLocation);
   if (!appId || !vaultId) return null;
-  return `obsyncian-${appId}-${vaultId}`;
+  return `vadevault-${appId}-${vaultId}`;
 }

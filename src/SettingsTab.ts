@@ -1,12 +1,12 @@
 // src/SettingsTab.ts
 import { App, Notice, PluginSettingTab, Setting } from "obsidian";
-import type ObsyncianPlugin from "./main";
+import type VadeVaultPlugin from "./main";
 import { isInsecureRemote, settingsError } from "./settings";
 import { createRemotePouch } from "./db/createPouch";
 import { Replicator } from "./db/Replicator";
 
-export class ObsyncianSettingTab extends PluginSettingTab {
-  constructor(app: App, private plugin: ObsyncianPlugin) {
+export class VadeVaultSettingTab extends PluginSettingTab {
+  constructor(app: App, private plugin: VadeVaultPlugin) {
     super(app, plugin);
   }
 
@@ -23,22 +23,22 @@ export class ObsyncianSettingTab extends PluginSettingTab {
   display(): void {
     const { containerEl } = this;
     containerEl.empty();
-    containerEl.createEl("h2", { text: "Obsyncian" });
+    containerEl.createEl("h2", { text: "VadeVault" });
 
     // Security notice: the access token is stored unencrypted in this plugin's
     // data.json (inside the vault). Warn the user so they don't sync it around.
-    const warn = this.banner(containerEl, "obsyncian-warning");
+    const warn = this.banner(containerEl, "vadevault-warning");
     warn.createEl("strong", { text: "Security: " });
     warn.appendText(
       "Your access token is stored unencrypted in this plugin's " +
-        "data.json inside the vault. Exclude .obsidian/plugins/obsyncian/data.json " +
+        "data.json inside the vault. Exclude .obsidian/plugins/vadevault/data.json " +
         "from any external sync (git, Dropbox, iCloud). If the token leaks, " +
-        "revoke it on your Obsyncian server."
+        "revoke it on your VadeVault server."
     );
 
     // Advisory only: never blocks save or sync.
     const httpWarn = containerEl.createEl("div", {
-      cls: "obsyncian-http-warning",
+      cls: "vadevault-http-warning",
       text: "This location uses http. The token and your notes travel unencrypted. Use https when the server has it.",
     });
     httpWarn.style.fontSize = "var(--font-ui-smaller)";
@@ -50,7 +50,7 @@ export class ObsyncianSettingTab extends PluginSettingTab {
 
     new Setting(containerEl)
       .setName("Vault location")
-      .setDesc("The vault location from your Obsyncian server, e.g. https://vadevault.example.com/v/<vault id>.")
+      .setDesc("The vault location from your VadeVault server, e.g. https://vadevault.example.com/v/<vault id>.")
       .addText((t) =>
         t.setValue(this.plugin.settings.vaultLocation).onChange(async (v) => {
           this.plugin.settings.vaultLocation = v.trim();
