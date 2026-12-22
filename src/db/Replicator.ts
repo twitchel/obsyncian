@@ -91,8 +91,10 @@ export class Replicator {
       this.emit("fatal", gate.message);
       return;
     }
+    // Chunks are up to 256 KiB: one push stays under 12.5 MiB (proxy limits),
+    // and at most 50 MiB of docs wait in memory on a phone.
     this.handler = this.local
-      .sync(this.remote, { live: true, retry: true })
+      .sync(this.remote, { live: true, retry: true, batch_size: 50, batches_limit: 4 })
       .on("change", (info: unknown) => this.checkFeed(info))
       .on("active", () => this.emit("active"))
       .on("paused", (err?: unknown) =>

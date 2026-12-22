@@ -37,6 +37,8 @@ export class Reconciler {
     // Loop 1 may have resurrected tombstoned docs (a file restored on disk while
     // the plugin was not running), so re-read each doc instead of trusting the
     // snapshot — acting on a stale tombstone here would delete that live file.
+    // A doc that waited for chunks is not stored across starts; it comes
+    // through this loop again, and the writer waits again if a chunk is missing.
     for (const stale of dbDocs) {
       const doc = await this.db.getFile(stale._id);
       if (!doc) continue;

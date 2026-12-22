@@ -58,6 +58,25 @@ describe("StatusBar", () => {
     expect(state.notices).toEqual(["a", "a"]);
   });
 
+  it("shows the count of files that wait for chunks, and keeps it across status changes", () => {
+    const { bar, state } = makeBar();
+    bar.update("paused");
+    bar.setPending(2);
+    expect(state.text).toBe("✓ VadeVault: Synced · 2 waiting");
+    bar.update("active");
+    expect(state.text).toBe("⟳ VadeVault: Syncing · 2 waiting");
+    bar.setPending(0);
+    expect(state.text).toBe("⟳ VadeVault: Syncing");
+  });
+
+  it("does not raise the error notice again on a pending change", () => {
+    const { bar, state } = makeBar();
+    bar.update("error", "a");
+    bar.setPending(1);
+    expect(state.notices).toEqual(["a"]);
+    expect(state.tip).toBe("a");
+  });
+
   it("does not clear the error on a connecting status", () => {
     const { bar, state } = makeBar();
     bar.update("error", "a");

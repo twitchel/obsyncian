@@ -110,15 +110,18 @@ Do not add a Node-only import.
 
 **Module map** (v0.1; see the spec for the full post-v0.1 tree):
 
-- `src/model/FileDoc.ts` — format 2 doc schema, `encodeFileId`/`decodeFileId` (`f:` + path), `makeNoteDoc`/`isNote`
+- `src/model/FileDoc.ts` — format 2 doc schema (inline `content` or `children`), `encodeFileId`/`decodeFileId` (`f:` + path), `makeNoteDoc`/`isNote`
+- `src/model/ChunkDoc.ts` — chunk doc (`h:` + SHA-256), 256 KiB code-point-safe splitter, inline threshold, `verifyChunk` (pure)
+- `src/model/sha256.ts` — Web Crypto SHA-256 with a plain-JS fallback, injectable (pure)
 - `src/settings.ts` — settings types, validation, `toPersisted`
 - `src/secrets/{SecretStore,accessToken}.ts` — SecretStorage seam, token migration and write-and-read-back
-- `src/db/LocalDatabase.ts` — CRUD + changes feed over an injected PouchDB; reads only `f:` ids with `format: 2`
-- `src/db/Replicator.ts` — live sync, `SyncStatus` events, `testConnection()`
+- `src/db/LocalDatabase.ts` — CRUD + changes feed over an injected PouchDB; reads only `f:` ids with `format: 2`; chunks before the file doc; `readChildren` checks each hash
+- `src/db/Replicator.ts` — live sync (`batch_size: 50`, `batches_limit: 4`), `SyncStatus` events, `testConnection()`
 - `src/db/{httpAuth,obsidianFetch,createPouch}.ts` — auth (pure), CORS-free fetch, handle factories
 - `src/vault/VaultAdapter.ts` — the Obsidian seam (fake in tests)
 - `src/vault/VaultWatcher.ts` — vault events → DB
-- `src/vault/VaultWriter.ts` + `pathSafety.ts` — DB changes → vault, path-guarded
+- `src/vault/VaultWriter.ts` + `pathSafety.ts` — DB changes → vault, path-guarded; never writes part of a file
+- `src/vault/PendingChunks.ts` — file docs that wait for chunks, by path (pure, in memory)
 - `src/vault/ChangeSuppressor.ts` — loop prevention
 - `src/sync/Reconciler.ts` — startup vault↔DB reconciliation by mtime
 - `src/ui/StatusBar.ts`, `src/SettingsTab.ts`, `src/main.ts` — UI and wiring
@@ -129,6 +132,14 @@ pushes. Remote change → replication pulls → `LocalDatabase` changes feed →
 so the echoed vault event is consumed once and does not loop back, with a
 content-equality check as a second guard. A failed write releases its suppression —
 leaving it armed would swallow the user's next real edit to that path.
+
+**Chunks.** A note over 256 KiB of UTF-8 is stored as `h:` chunk docs plus a file doc
+with `children`. `putFile` writes the missing chunks first, then the file doc. No
+transaction covers both, so the reader gives the safety: `VaultWriter` never writes
+or deletes while a chunk is missing or fails its hash. It keeps the doc in
+`PendingChunks`, and the feed's chunk arrivals (`VaultWriter.chunkArrived`) retry it
+from the current winning doc. A tombstone applies at once. The map is not stored:
+the `Reconciler` tries all file docs again on each start.
 
 **Startup ordering.** `main.ts` must finish `Reconciler.run()` before subscribing the
 DB→vault change feed. Subscribing earlier races the reconciler, and a feed-driven

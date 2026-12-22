@@ -65,7 +65,8 @@ export default class VadeVaultPlugin extends Plugin {
     const adapter = new ObsidianVaultAdapter(this.app.vault);
     const suppressor = new ChangeSuppressor();
     this.watcher = new VaultWatcher(this.localDb, adapter, suppressor);
-    this.writer = new VaultWriter(adapter, suppressor);
+    this.writer = new VaultWriter(adapter, suppressor, this.localDb);
+    this.unsubscribers.push(this.writer.onPendingCount((n) => this.statusBar.setPending(n)));
 
     // Vault -> DB. Every handler is fire-and-forget, so each one reports its own
     // failure: without this a rejected write is an unhandled rejection in the
@@ -109,10 +110,16 @@ export default class VadeVaultPlugin extends Plugin {
       // A failed reconcile is reported, but live sync still starts.
       await reconcileSafely(reconciler, (e) => this.reportFailure(e));
 
+      // A chunk arrival retries the file docs that wait for it.
       this.unsubscribers.push(
-        this.localDb.onChange((doc) => {
-          void this.writer.apply(doc).catch((e) => this.reportFailure(e));
-        })
+        this.localDb.onChange(
+          (doc) => {
+            void this.writer.apply(doc).catch((e) => this.reportFailure(e));
+          },
+          (chunkId) => {
+            void this.writer.chunkArrived(chunkId).catch((e) => this.reportFailure(e));
+          }
+        )
       );
 
       this.startSync(this.localPouch!);

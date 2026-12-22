@@ -5,6 +5,9 @@ import { Replicator } from "../../src/db/Replicator";
 import { makeNoteDoc } from "../../src/model/FileDoc";
 import { createMemoryPouch } from "../helpers/pouch";
 import { createHttpPouch } from "../helpers/httpPouch";
+import { FakeVaultAdapter } from "../helpers/FakeVaultAdapter";
+import { VaultWriter } from "../../src/vault/VaultWriter";
+import { ChangeSuppressor } from "../../src/vault/ChangeSuppressor";
 
 async function waitFor(fn: () => Promise<boolean>, timeoutMs = 15000): Promise<void> {
   const start = Date.now();
@@ -88,5 +91,36 @@ describe("integration: replication through CouchDB", () => {
     aRep.stop();
     bRep.stop();
     expect((await bDb.getFile("f:_templates/daily.md"))?.path).toBe("_templates/daily.md");
+  });
+
+  // Device B can see the file doc before its chunks; its writer waits for
+  // the last chunk and then writes the whole note.
+  it("propagates a multi-chunk note into device B's vault", async () => {
+    const large = "Grüße 🙂 ".repeat(70_000); // 910,000 bytes of UTF-8: four chunks
+    const aPouch = createMemoryPouch();
+    const bPouch = createMemoryPouch();
+    const aDb = new LocalDatabase(aPouch);
+    const bDb = new LocalDatabase(bPouch);
+    const bVault = new FakeVaultAdapter();
+    const bWriter = new VaultWriter(bVault, new ChangeSuppressor(), bDb);
+    const unsub = bDb.onChange(
+      (doc) => void bWriter.apply(doc),
+      (id) => void bWriter.chunkArrived(id)
+    );
+    const aRep = new Replicator(aPouch, createHttpPouch(dbName));
+    const bRep = new Replicator(bPouch, createHttpPouch(dbName));
+    aRep.start();
+    bRep.start();
+
+    const stored = await aDb.putFile(makeNoteDoc("big.md", large, { mtime: 1, ctime: 1 }));
+    expect(stored.children).toHaveLength(4);
+    await waitFor(async () => (await bVault.exists("big.md")) && (await bVault.read("big.md")) === large);
+
+    unsub();
+    aRep.stop();
+    bRep.stop();
+    const onServer = await remote.allDocs({ keys: stored.children ?? [] });
+    expect(onServer.rows.every((r) => "value" in r)).toBe(true);
+    expect(bWriter.pendingCount).toBe(0);
   });
 });
