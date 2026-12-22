@@ -83,7 +83,7 @@ describe("Replicator", () => {
 
     await remoteDb.putFile(makeNoteDoc("a.md", "from remote", { mtime: 1, ctime: 1 }));
 
-    await waitFor(async () => (await localDb.getFile("a.md"))?.content === "from remote");
+    await waitFor(async () => (await localDb.getFile("f:a.md"))?.content === "from remote");
     rep.stop();
   });
 

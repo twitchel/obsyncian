@@ -16,11 +16,6 @@ hardening), follow the same pattern rather than improvising a different structur
 **Unverified:** whether `requestUrl` re-sends `Authorization` across a cross-origin
 redirect is still uncharacterised. Version 0.1.1 runs on Android.
 
-**Known gap:** notes under `_`-prefixed folders (`_templates/`) do not sync. CouchDB
-reserves `_`-prefixed document ids while the spec pins `_id` to the vault path;
-`isReservedDocId` skips them with a warning. Lifting this needs an id encoding — a
-v0.3 data-model decision.
-
 ## Commands
 
 All repeatable actions go through `make` (created in plan Task 1). CI invokes **only**
@@ -70,10 +65,11 @@ is a design regression even if tests pass.
 5. **Replicated documents are untrusted input.** Every DB→vault write passes through
    `normalizeVaultPath()` (`src/vault/pathSafety.ts`) before touching the filesystem.
    Rejected docs are dropped and logged, never written. Both `VaultWriter` and
-   `Reconciler` route through that single choke point. `VaultWriter` additionally
-   requires the path to be already canonical and to equal `doc._id`: anything else
-   aliases one vault file under two document ids, which bypasses the `Reconciler`'s
-   mtime guard and lets stale content clobber newer local edits.
+   `Reconciler` route through that single choke point, by way of `fileDocPath()`,
+   which applies the path rule: **the decoded id must equal the canonical path, and
+   `doc.path` must equal it too.** Anything else aliases one vault file under two
+   document ids, which bypasses the `Reconciler`'s mtime guard and lets stale content
+   clobber newer local edits.
 6. **Never log the access token** or the full endpoint; scrub error strings before
    surfacing them to UI or console.
 
@@ -114,10 +110,10 @@ Do not add a Node-only import.
 
 **Module map** (v0.1; see the spec for the full post-v0.1 tree):
 
-- `src/model/FileDoc.ts` — doc schema + `makeNoteDoc`/`isNote`
+- `src/model/FileDoc.ts` — format 2 doc schema, `encodeFileId`/`decodeFileId` (`f:` + path), `makeNoteDoc`/`isNote`
 - `src/settings.ts` — settings types, validation, `toPersisted`
 - `src/secrets/{SecretStore,accessToken}.ts` — SecretStorage seam, token migration and write-and-read-back
-- `src/db/LocalDatabase.ts` — CRUD + changes feed over an injected PouchDB
+- `src/db/LocalDatabase.ts` — CRUD + changes feed over an injected PouchDB; reads only `f:` ids with `format: 2`
 - `src/db/Replicator.ts` — live sync, `SyncStatus` events, `testConnection()`
 - `src/db/{httpAuth,obsidianFetch,createPouch}.ts` — auth (pure), CORS-free fetch, handle factories
 - `src/vault/VaultAdapter.ts` — the Obsidian seam (fake in tests)
@@ -139,7 +135,8 @@ DB→vault change feed. Subscribing earlier races the reconciler, and a feed-dri
 write can arm the suppressor that the reconciler's own push then consumes.
 
 **Folder events.** Obsidian fires one event per folder, not per child, so
-`VaultWatcher` fans folder deletes and renames out to the notes beneath them.
+`VaultWatcher` fans folder deletes and renames out to the notes beneath them, with
+an `allDocs` key range on `f:<folder>/` (`LocalDatabase.filesUnder`).
 
 ## v0.1 scope
 

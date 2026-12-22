@@ -3,6 +3,8 @@ import { LocalDatabase } from "../db/LocalDatabase";
 import { VaultAdapter } from "../vault/VaultAdapter";
 import { VaultWatcher } from "../vault/VaultWatcher";
 import { VaultWriter } from "../vault/VaultWriter";
+import { fileDocPath } from "../vault/pathSafety";
+import { encodeFileId } from "../model/FileDoc";
 
 export class Reconciler {
   constructor(
@@ -21,7 +23,7 @@ export class Reconciler {
     // Vault -> DB: push notes that are new or newer on disk.
     for (const path of notePaths) {
       const stat = await this.adapter.stat(path);
-      const doc = dbById.get(path);
+      const doc = dbById.get(encodeFileId(path));
       // Newer-on-disk wins, tombstones included: a file that post-dates a
       // tombstone was restored or recreated after the delete, so it is pushed
       // back. A file older than the tombstone means the delete came later and
@@ -39,15 +41,25 @@ export class Reconciler {
       const doc = await this.db.getFile(stale._id);
       if (!doc) continue;
 
+      // The path rule, before the doc's path touches the vault.
+      const path = fileDocPath(doc);
+      if (path === null) {
+        console.warn(
+          `VadeVault: dropped doc that fails the path rule: ` +
+            `${JSON.stringify(doc._id)} / ${JSON.stringify(doc.path)}`
+        );
+        continue;
+      }
+
       if (doc.deleted) {
         await this.writer.apply(doc);
         continue;
       }
-      if (!noteSet.has(doc.path)) {
+      if (!noteSet.has(path)) {
         await this.writer.apply(doc);
         continue;
       }
-      const stat = await this.adapter.stat(doc.path);
+      const stat = await this.adapter.stat(path);
       if (doc.mtime > stat.mtime) {
         await this.writer.apply(doc);
       }

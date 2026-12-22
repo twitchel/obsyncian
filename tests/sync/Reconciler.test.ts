@@ -1,5 +1,5 @@
 // tests/sync/Reconciler.test.ts
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { Reconciler } from "../../src/sync/Reconciler";
 import { LocalDatabase } from "../../src/db/LocalDatabase";
 import { VaultWatcher } from "../../src/vault/VaultWatcher";
@@ -10,13 +10,14 @@ import { FakeVaultAdapter } from "../helpers/FakeVaultAdapter";
 import { makeNoteDoc } from "../../src/model/FileDoc";
 
 function setup() {
-  const db = new LocalDatabase(createMemoryPouch());
+  const pouch = createMemoryPouch();
+  const db = new LocalDatabase(pouch);
   const adapter = new FakeVaultAdapter();
   const suppressor = new ChangeSuppressor();
   const watcher = new VaultWatcher(db, adapter, suppressor);
   const writer = new VaultWriter(adapter, suppressor);
   const reconciler = new Reconciler(db, adapter, watcher, writer);
-  return { db, adapter, watcher, writer, reconciler };
+  return { pouch, db, adapter, watcher, writer, reconciler };
 }
 
 describe("Reconciler", () => {
@@ -25,7 +26,7 @@ describe("Reconciler", () => {
     adapter.now = 10;
     await adapter.write("a.md", "hello");
     await reconciler.run();
-    expect((await db.getFile("a.md"))?.content).toBe("hello");
+    expect((await db.getFile("f:a.md"))?.content).toBe("hello");
   });
 
   it("writes a DB-only note into the vault", async () => {
@@ -49,7 +50,7 @@ describe("Reconciler", () => {
     adapter.now = 1;
     await adapter.write("a.md", "hello");
     await db.putFile(makeNoteDoc("a.md", "hello", { mtime: 1, ctime: 1 }));
-    await db.deleteFile("a.md");
+    await db.deleteFile("f:a.md");
     await reconciler.run();
     expect(await adapter.exists("a.md")).toBe(false);
   });
@@ -60,12 +61,12 @@ describe("Reconciler", () => {
   it("does not delete a restored file that is newer than a DB tombstone", async () => {
     const { db, adapter, reconciler } = setup();
     await db.putFile(makeNoteDoc("a.md", "old", { mtime: 1, ctime: 1 }));
-    await db.deleteFile("a.md");
+    await db.deleteFile("f:a.md");
 
     // User restores the note on disk, after the delete, while the plugin was
     // not running. deleteFile stamps the tombstone with Date.now(), so the
     // restore clock has to sit after it to mean "restored later".
-    const tombstone = await db.getFile("a.md");
+    const tombstone = await db.getFile("f:a.md");
     adapter.now = (tombstone?.mtime ?? 0) + 1000;
     await adapter.write("a.md", "restored by user");
 
@@ -73,7 +74,45 @@ describe("Reconciler", () => {
 
     expect(await adapter.exists("a.md")).toBe(true);
     expect(await adapter.read("a.md")).toBe("restored by user");
-    expect((await db.getFile("a.md"))?.deleted).toBeFalsy();
-    expect((await db.getFile("a.md"))?.content).toBe("restored by user");
+    expect((await db.getFile("f:a.md"))?.deleted).toBeFalsy();
+    expect((await db.getFile("f:a.md"))?.content).toBe("restored by user");
+  });
+
+  it("reconciles notes under an _-prefixed folder in both directions", async () => {
+    const { db, adapter, reconciler } = setup();
+    adapter.now = 10;
+    await adapter.write("_templates/vault-only.md", "from vault");
+    await db.putFile(makeNoteDoc("_templates/db-only.md", "from db", { mtime: 5, ctime: 5 }));
+    await reconciler.run();
+    expect((await db.getFile("f:_templates/vault-only.md"))?.content).toBe("from vault");
+    expect(await adapter.read("_templates/db-only.md")).toBe("from db");
+  });
+
+  // The path rule: a doc whose decoded id names another file than doc.path is
+  // dropped before the Reconciler stats or writes anything for it.
+  it("drops and logs a doc whose decoded id differs from its path", async () => {
+    const { pouch, adapter, writer, reconciler } = setup();
+    adapter.now = 1;
+    await adapter.write("Journal/2026.md", "my journal");
+    await pouch.put({
+      _id: "f:decoy.md", type: "note", format: 2, path: "Journal/2026.md",
+      mtime: 99, ctime: 1, size: 11, content: "overwritten",
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const apply = vi.spyOn(writer, "apply");
+    await reconciler.run();
+    expect(await adapter.read("Journal/2026.md")).toBe("my journal");
+    expect(await adapter.exists("decoy.md")).toBe(false);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("decoy.md"));
+    expect(apply).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
+  it("ignores v1 docs and docs with an unknown prefix", async () => {
+    const { pouch, adapter, reconciler } = setup();
+    await pouch.put({ _id: "a.md", type: "note", path: "a.md", content: "v1", mtime: 5, ctime: 5, size: 2 });
+    await pouch.put({ _id: "x:b.md", type: "note", format: 2, path: "b.md", content: "x", mtime: 5, ctime: 5, size: 1 });
+    await reconciler.run();
+    expect(await adapter.listNotes()).toEqual([]);
   });
 });
