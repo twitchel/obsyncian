@@ -40,11 +40,11 @@ describe("integration: replication through CouchDB", () => {
     await bRep.start();
 
     await aDb.putFile(makeNoteDoc("hello.md", "from A", { mtime: 1, ctime: 1 }));
-    await waitFor(async () => (await bDb.getFile("hello.md"))?.content === "from A");
+    await waitFor(async () => (await bDb.getFile("f:hello.md"))?.content === "from A");
 
     aRep.stop();
     bRep.stop();
-    expect((await bDb.getFile("hello.md"))?.content).toBe("from A");
+    expect((await bDb.getFile("f:hello.md"))?.content).toBe("from A");
   });
 
   it("propagates an edit and a delete", async () => {
@@ -58,16 +58,35 @@ describe("integration: replication through CouchDB", () => {
     await bRep.start();
 
     await aDb.putFile(makeNoteDoc("edit.md", "v1", { mtime: 1, ctime: 1 }));
-    await waitFor(async () => (await bDb.getFile("edit.md"))?.content === "v1");
+    await waitFor(async () => (await bDb.getFile("f:edit.md"))?.content === "v1");
 
     await aDb.putFile(makeNoteDoc("edit.md", "v2", { mtime: 2, ctime: 1 }));
-    await waitFor(async () => (await bDb.getFile("edit.md"))?.content === "v2");
+    await waitFor(async () => (await bDb.getFile("f:edit.md"))?.content === "v2");
 
-    await aDb.deleteFile("edit.md");
-    await waitFor(async () => (await bDb.getFile("edit.md"))?.deleted === true);
+    await aDb.deleteFile("f:edit.md");
+    await waitFor(async () => (await bDb.getFile("f:edit.md"))?.deleted === true);
 
     aRep.stop();
     bRep.stop();
-    expect((await bDb.getFile("edit.md"))?.deleted).toBe(true);
+    expect((await bDb.getFile("f:edit.md"))?.deleted).toBe(true);
+  });
+
+  // CouchDB refuses an id that starts with "_"; the f: prefix avoids that.
+  it("propagates a note under an _-prefixed folder", async () => {
+    const aPouch = createMemoryPouch();
+    const bPouch = createMemoryPouch();
+    const aDb = new LocalDatabase(aPouch);
+    const bDb = new LocalDatabase(bPouch);
+    const aRep = new Replicator(aPouch, createHttpPouch(dbName));
+    const bRep = new Replicator(bPouch, createHttpPouch(dbName));
+    aRep.start();
+    bRep.start();
+
+    await aDb.putFile(makeNoteDoc("_templates/daily.md", "template", { mtime: 1, ctime: 1 }));
+    await waitFor(async () => (await bDb.getFile("f:_templates/daily.md"))?.content === "template");
+
+    aRep.stop();
+    bRep.stop();
+    expect((await bDb.getFile("f:_templates/daily.md"))?.path).toBe("_templates/daily.md");
   });
 });

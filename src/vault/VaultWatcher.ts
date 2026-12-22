@@ -3,7 +3,7 @@ import { LocalDatabase } from "../db/LocalDatabase";
 import { VaultAdapter } from "./VaultAdapter";
 import { ChangeSuppressor } from "./ChangeSuppressor";
 import { normalizeVaultPath } from "./pathSafety";
-import { isNote, isReservedDocId, makeNoteDoc } from "../model/FileDoc";
+import { decodeFileId, encodeFileId, isNote, makeNoteDoc } from "../model/FileDoc";
 
 // A folder may be named "Archive.md", so the path suffix cannot decide this —
 // callers pass the kind from the Obsidian event (TFile vs TFolder).
@@ -24,7 +24,6 @@ export class VaultWatcher {
 
   async onCreateOrModify(path: string): Promise<void> {
     if (!isNote(path) || !isSyncable(path)) return;
-    if (this.skipReserved(path)) return;
     if (this.suppressor.consume(path)) return;
     const content = await this.adapter.read(path);
     const stat = await this.adapter.stat(path);
@@ -39,9 +38,8 @@ export class VaultWatcher {
       return;
     }
     if (!isNote(path) || !isSyncable(path)) return;
-    if (this.skipReserved(path)) return;
     if (this.suppressor.consume(path)) return;
-    await this.db.deleteFile(path);
+    await this.db.deleteFile(encodeFileId(path));
   }
 
   async onRename(oldPath: string, newPath: string, kind: VaultEntryKind): Promise<void> {
@@ -50,37 +48,30 @@ export class VaultWatcher {
       await this.renameUnder(oldPath, newPath);
       return;
     }
-    if (isNote(oldPath) && isSyncable(oldPath) && !isReservedDocId(oldPath) && !this.suppressor.consume(oldPath)) {
-      await this.db.deleteFile(oldPath);
+    if (isNote(oldPath) && isSyncable(oldPath) && !this.suppressor.consume(oldPath)) {
+      await this.db.deleteFile(encodeFileId(oldPath));
     }
-    if (isNote(newPath) && isSyncable(newPath) && !isReservedDocId(newPath) && !this.suppressor.consume(newPath)) {
+    if (isNote(newPath) && isSyncable(newPath) && !this.suppressor.consume(newPath)) {
       const content = await this.adapter.read(newPath);
       const stat = await this.adapter.stat(newPath);
       await this.db.putFile(makeNoteDoc(newPath, content, stat));
     }
   }
 
-  private skipReserved(path: string): boolean {
-    if (!isReservedDocId(path)) return false;
-    console.warn(
-      `VadeVault: not syncing ${JSON.stringify(path)} — paths starting with "_" ` +
-        `would form a reserved CouchDB document id.`
-    );
-    return true;
-  }
-
+  // The path comes from the id, which the key range matched, not from the
+  // replicated doc.path.
   private async childNotesOf(folderPath: string): Promise<string[]> {
-    const prefix = `${folderPath.replace(/\/+$/, "")}/`;
-    const docs = await this.db.allFiles();
+    const docs = await this.db.filesUnder(folderPath);
     return docs
-      .filter((d) => !d.deleted && d.path.startsWith(prefix))
-      .map((d) => d.path);
+      .filter((d) => !d.deleted)
+      .map((d) => decodeFileId(d._id))
+      .filter((p): p is string => p !== null);
   }
 
   private async deleteUnder(folderPath: string): Promise<void> {
     for (const path of await this.childNotesOf(folderPath)) {
       if (this.suppressor.consume(path)) continue;
-      await this.db.deleteFile(path);
+      await this.db.deleteFile(encodeFileId(path));
     }
   }
 

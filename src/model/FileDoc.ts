@@ -1,29 +1,39 @@
 // src/model/FileDoc.ts
 export type FileType = "note";
 
+// Key order matters: the rev hash is the MD5 of the doc JSON, so writers build
+// docs in this order and equal docs get equal revisions.
 export interface FileDoc {
-  _id: string;
+  _id: string; // FILE_ID_PREFIX + path
   _rev?: string;
   type: FileType;
-  path: string;
-  content: string;
+  format: 2;
+  path: string; // canonical vault path, equal to decodeFileId(_id)
   mtime: number;
   ctime: number;
-  size: number;
-  deleted?: boolean;
+  size: number; // UTF-8 bytes
+  deleted?: true;
+  content: string;
+}
+
+export const FILE_ID_PREFIX = "f:";
+
+// The caller passes a canonical path. No Unicode normalization: the id names
+// the exact path that the writer writes.
+export function encodeFileId(path: string): string {
+  return FILE_ID_PREFIX + path;
+}
+
+// Returns null for an id that is not a file id.
+export function decodeFileId(id: string): string | null {
+  return id.startsWith(FILE_ID_PREFIX) ? id.slice(FILE_ID_PREFIX.length) : null;
 }
 
 export function isNote(path: string): boolean {
   return path.toLowerCase().endsWith(".md");
 }
 
-// CouchDB reserves document ids beginning with "_", and v0.1 uses the vault path
-// verbatim as the id, so a note under a folder like `_templates/` cannot be
-// stored. Callers must skip these rather than let PouchDB raise bad_request 400.
-// Lifting the restriction needs an id encoding, which is a v0.2 data-model change.
-export function isReservedDocId(path: string): boolean {
-  return path.startsWith("_");
-}
+const utf8 = new TextEncoder();
 
 export function makeNoteDoc(
   path: string,
@@ -31,12 +41,28 @@ export function makeNoteDoc(
   stat: { mtime: number; ctime: number }
 ): FileDoc {
   return {
-    _id: path,
+    _id: encodeFileId(path),
     type: "note",
+    format: 2,
     path,
-    content,
     mtime: stat.mtime,
     ctime: stat.ctime,
-    size: content.length,
+    size: utf8.encode(content).length,
+    content,
+  };
+}
+
+export function makeNoteTombstone(doc: FileDoc, mtime: number): FileDoc {
+  return {
+    _id: doc._id,
+    _rev: doc._rev,
+    type: "note",
+    format: 2,
+    path: doc.path,
+    mtime,
+    ctime: doc.ctime,
+    size: 0,
+    deleted: true,
+    content: "",
   };
 }

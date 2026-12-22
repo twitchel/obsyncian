@@ -3,6 +3,8 @@
 // vault. A path that is not absolute and contains no ".." segment cannot resolve
 // outside the vault root, so rejecting those (plus backslashes / null bytes /
 // dot-folders) provably confines writes to the vault. Pure — no Obsidian import.
+import { decodeFileId } from "../model/FileDoc";
+
 export function normalizeVaultPath(path: string): string | null {
   if (typeof path !== "string") return null;
   const raw = path.trim();
@@ -28,4 +30,15 @@ export function normalizeVaultPath(path: string): string | null {
   if (segments.some((s) => s.startsWith("."))) return null;
 
   return segments.join("/");
+}
+
+// The path rule for a replicated file doc: the decoded id must equal the
+// canonical path, and doc.path must equal it too. Returns that path, or null
+// to drop the doc. One id then names exactly one vault file.
+export function fileDocPath(doc: { _id: unknown; path: unknown }): string | null {
+  const path = typeof doc._id === "string" ? decodeFileId(doc._id) : null;
+  if (path === null) return null;
+  if (normalizeVaultPath(path) !== path) return null;
+  if (doc.path !== path) return null;
+  return path;
 }
