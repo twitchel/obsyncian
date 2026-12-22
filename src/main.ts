@@ -163,7 +163,7 @@ export default class VadeVaultPlugin extends Plugin {
     this.unsubscribers.push(
       this.replicator.onStatus((s, d) => this.statusBar.update(s, d))
     );
-    this.replicator.start();
+    void this.replicator.start();
   }
 
   private stopSync(): void {
