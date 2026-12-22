@@ -12,6 +12,7 @@ import {
   writeV2Docs,
 } from "../../src/sync/migrate";
 import { makeNoteDoc } from "../../src/model/FileDoc";
+import { LocalDatabase } from "../../src/db/LocalDatabase";
 import { createMemoryPouch } from "../helpers/pouch";
 import { guardLogsAgainst } from "../helpers/noSecretInLogs";
 
@@ -161,6 +162,61 @@ describe("writeV2Docs", () => {
       expect(ra[id]).toBeDefined();
       expect(ra[id]).toBe(rb[id]);
     }
+  });
+});
+
+describe("writeV2Docs with large notes", () => {
+  guardLogsAgainst(TOKEN);
+  const LIMIT = 256 * 1024;
+
+  it("stores a note over 256 KiB as chunks that read back whole", async () => {
+    const local = createMemoryPouch();
+    const content = "a".repeat(LIMIT + 1);
+    await local.bulkDocs([v1("big.md", content)]);
+
+    expect(await writeV2Docs(local)).toBe(1);
+
+    const file = (await local.get("f:big.md")) as unknown as { children?: string[]; content?: string; size: number };
+    expect(file.content).toBeUndefined();
+    expect(file.children!.length).toBeGreaterThan(1);
+    const chunks = await local.allDocs({ keys: file.children! });
+    expect(chunks.rows.every((r) => !("error" in r))).toBe(true);
+    const read = await new LocalDatabase(local).readChildren(file.children!, file.size);
+    expect(read).toEqual({ ok: true, data: content });
+  });
+
+  it("gives equal revisions on two devices for a large note", async () => {
+    const a = createMemoryPouch();
+    const b = createMemoryPouch();
+    const docs = [v1("big.md", "é".repeat(LIMIT))];
+    await a.bulkDocs(docs);
+    await b.bulkDocs(docs);
+    await writeV2Docs(a);
+    await writeV2Docs(b);
+
+    const ra = await revs(a);
+    const rb = await revs(b);
+    expect(ra["f:big.md"]).toBeDefined();
+    expect(ra).toEqual(rb);
+  });
+
+  it("keeps a note of exactly 256 KiB inline", async () => {
+    const local = createMemoryPouch();
+    await local.bulkDocs([v1("edge.md", "a".repeat(LIMIT))]);
+    await writeV2Docs(local);
+
+    const file = (await local.get("f:edge.md")) as unknown as { children?: string[]; content?: string };
+    expect(file.children).toBeUndefined();
+    expect(file.content).toHaveLength(LIMIT);
+  });
+
+  it("skips chunks that exist and does not rewrite the file doc", async () => {
+    const local = createMemoryPouch();
+    await local.bulkDocs([v1("big.md", "a".repeat(LIMIT + 1))]);
+    await writeV2Docs(local);
+    const first = await revs(local);
+    expect(await writeV2Docs(local)).toBe(0);
+    expect(await revs(local)).toEqual(first);
   });
 });
 

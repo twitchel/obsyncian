@@ -1,7 +1,9 @@
 // src/sync/migrate.ts
 // The v1 -> v2 vault migration. Pure: it works on injected PouchDB handles.
 import type PouchDB from "pouchdb-core";
+import { ChunkDoc, chunkFileDoc } from "../model/ChunkDoc";
 import { FileDoc, makeNoteDoc, makeNoteTombstone } from "../model/FileDoc";
+import { Sha256Hex, sha256Hex } from "../model/sha256";
 import { normalizeVaultPath } from "../vault/pathSafety";
 import { META_DOC_ID } from "./formatGate";
 
@@ -57,10 +59,31 @@ export function v2FromV1(doc: unknown): FileDoc | null {
   return tombstone;
 }
 
+// Writes the chunks whose ids are not stored yet. Equal ids hold equal data.
+async function writeChunks(local: PouchDB.Database, chunks: ChunkDoc[]): Promise<void> {
+  const unique = [...new Map(chunks.map((c) => [c._id, c])).values()];
+  if (unique.length === 0) return;
+  const res = await local.allDocs({ keys: unique.map((c) => c._id) });
+  const live = new Set<string>();
+  for (const row of res.rows as Array<{ id?: string; value?: { deleted?: boolean } }>) {
+    if (row.id && row.value && !row.value.deleted) live.add(row.id);
+  }
+  const missing = unique.filter((c) => !live.has(c._id));
+  if (missing.length === 0) return;
+  for (const r of await local.bulkDocs(missing)) {
+    // A 409 means another writer stored the chunk first.
+    if ("error" in r && r.error && r.status !== 409) {
+      throw new MigrationError("Could not write the upgraded notes. VadeVault will try again.");
+    }
+  }
+}
+
 // Writes the v2 doc for each v1 note in the local DB and returns the count.
-// An existing f: id is skipped, so a second run, or a resume, changes nothing.
-// The v1 docs stay unchanged: a v1 device deletes the file of a soft-deleted doc.
-export async function writeV2Docs(local: PouchDB.Database): Promise<number> {
+// A note over the inline limit becomes a doc with chunks, and the chunks go
+// first. An existing f: id is skipped, so a second run, or a resume, changes
+// nothing. The v1 docs stay unchanged: a v1 device deletes the file of a
+// soft-deleted doc.
+export async function writeV2Docs(local: PouchDB.Database, sha256: Sha256Hex = sha256Hex): Promise<number> {
   let written = 0;
   let startkey: string | undefined;
   for (;;) {
@@ -76,7 +99,15 @@ export async function writeV2Docs(local: PouchDB.Database): Promise<number> {
     if (built.length > 0) {
       const existing = await local.allDocs({ keys: built.map((d) => d._id) });
       const fresh = built.filter((_, i) => "error" in existing.rows[i]);
-      const results = await local.bulkDocs(fresh);
+      const files: FileDoc[] = [];
+      const chunks: ChunkDoc[] = [];
+      for (const doc of fresh) {
+        const stored = await chunkFileDoc(doc, sha256);
+        files.push(stored.file);
+        chunks.push(...stored.chunks);
+      }
+      await writeChunks(local, chunks);
+      const results = await local.bulkDocs(files);
       for (const r of results) {
         // A 409 means the f: doc appeared after the check: skip it as well.
         if ("error" in r && r.error) {
