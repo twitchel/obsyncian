@@ -36,8 +36,8 @@ describe("integration: replication through CouchDB", () => {
     const bDb = new LocalDatabase(bPouch);
     const aRep = new Replicator(aPouch, createHttpPouch(dbName));
     const bRep = new Replicator(bPouch, createHttpPouch(dbName));
-    aRep.start();
-    bRep.start();
+    await aRep.start();
+    await bRep.start();
 
     await aDb.putFile(makeNoteDoc("hello.md", "from A", { mtime: 1, ctime: 1 }));
     await waitFor(async () => (await bDb.getFile("hello.md"))?.content === "from A");
@@ -54,8 +54,8 @@ describe("integration: replication through CouchDB", () => {
     const bDb = new LocalDatabase(bPouch);
     const aRep = new Replicator(aPouch, createHttpPouch(dbName));
     const bRep = new Replicator(bPouch, createHttpPouch(dbName));
-    aRep.start();
-    bRep.start();
+    await aRep.start();
+    await bRep.start();
 
     await aDb.putFile(makeNoteDoc("edit.md", "v1", { mtime: 1, ctime: 1 }));
     await waitFor(async () => (await bDb.getFile("edit.md"))?.content === "v1");
