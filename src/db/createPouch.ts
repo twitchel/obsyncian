@@ -6,6 +6,7 @@ import replication from "pouchdb-replication";
 import { VadeVaultSettings, remoteUrlFor } from "../settings";
 import { obsidianFetch } from "./obsidianFetch";
 import { bearerFetch } from "./httpAuth";
+import { ServerCheck, checkServerVersion } from "./serverVersion";
 
 PouchDB.plugin(idb).plugin(http).plugin(replication);
 
@@ -25,6 +26,12 @@ export function createRemotePouch(settings: VadeVaultSettings): PouchDB.Database
   const options = { skip_setup: true, fetch: authedFetch };
   // Cast: `fetch` is a valid PouchDB option but may be absent from the typings.
   return new PouchDB(url, options as PouchDB.Configuration.RemoteDatabaseConfiguration);
+}
+
+// The server version check for the vault location. It uses the plain fetch, so
+// no token is attached: the endpoint is public.
+export function createServerCheck(settings: VadeVaultSettings): () => Promise<ServerCheck> {
+  return () => checkServerVersion(new URL(remoteUrlFor(settings)).origin, obsidianFetch);
 }
 
 export { PouchDB };

@@ -95,6 +95,10 @@ needs an Obsidian reload. The token lives in Obsidian's SecretStorage under
 only, and `loadSettings()` moves an old `data.json` token across (`migrateToken`).
 This sets `minAppVersion` to 1.11.4.
 
+**Server version check.** Before sync and on Test connection, `src/db/serverVersion.ts`
+reads the public `/api/version` (no token) and compares `apiLevel` to `MIN_API_LEVEL`.
+A too old server is a fatal status in `Replicator`. A network error is not.
+
 **Two ways to connect.** Way A (shipped): paste the location and the token into
 Settings › VadeVault. Way B (pending, #13): a QR code or "Open in Obsidian" link,
 `obsidian://vadevault-setup?v=1&location=<url-encoded location>&code=<setup code>`.

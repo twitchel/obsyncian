@@ -1,6 +1,7 @@
 // src/db/Replicator.ts
 import type PouchDB from "pouchdb-core";
 import { META_DOC_ID, SUPPORTED_FORMAT, evaluateGate } from "../sync/formatGate";
+import type { ServerCheck } from "./serverVersion";
 import { MetaDoc, MigrationError, claimVault, loadDeviceId, migrateVault, readMeta } from "../sync/migrate";
 
 export type SyncStatus = "idle" | "connecting" | "active" | "paused" | "error" | "fatal";
@@ -52,6 +53,8 @@ export interface ReplicatorOptions {
   // Runs once the vault is format 2, before live sync: the Reconciler goes here,
   // so it never pushes vault files into a format 1 vault.
   beforeLive?: () => Promise<void>;
+  // Checks the server version. A too old server stops the start-up.
+  serverCheck?: () => Promise<ServerCheck>;
 }
 
 type Prepared = "live" | "wait" | "stop";
@@ -126,6 +129,12 @@ export class Replicator {
   // The v0.3 start-up. Reads `m:vault` from the remote, then: format 2 goes
   // live; format 1 is claimed and migrated; a live claim of another device waits.
   private async prepare(run: number): Promise<Prepared> {
+    const server = await this.options.serverCheck?.();
+    if (run !== this.run) return "stop";
+    if (server?.kind === "too_old") {
+      this.emit("fatal", server.message);
+      return "stop";
+    }
     for (let attempt = 0; attempt < CLAIM_ATTEMPTS; attempt++) {
       let meta: MetaDoc | null;
       try {
@@ -203,6 +212,8 @@ export class Replicator {
 
   async testConnection(): Promise<{ ok: boolean; error?: string }> {
     try {
+      const server = await this.options.serverCheck?.();
+      if (server?.kind === "too_old") return { ok: false, error: server.message };
       // PouchDB resolves with {error} on 401/403/404 instead of rejecting.
       const info = (await this.remote.info()) as { error?: string };
       if (info?.error) {

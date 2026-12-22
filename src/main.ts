@@ -5,7 +5,7 @@ import type { SecretStore } from "./secrets/SecretStore";
 import { migrateToken, setAccessToken } from "./secrets/accessToken";
 import { localDbName } from "./db/localDbName";
 import { VadeVaultSettingTab } from "./SettingsTab";
-import { createLocalPouch, createRemotePouch } from "./db/createPouch";
+import { createLocalPouch, createRemotePouch, createServerCheck } from "./db/createPouch";
 import { LocalDatabase } from "./db/LocalDatabase";
 import { Replicator } from "./db/Replicator";
 import { ObsidianVaultAdapter } from "./vault/ObsidianVaultAdapter";
@@ -184,7 +184,10 @@ export default class VadeVaultPlugin extends Plugin {
       return;
     }
     const remote = createRemotePouch(this.settings);
-    this.replicator = new Replicator(localPouch, remote, { beforeLive: () => this.reconcileOnce() });
+    this.replicator = new Replicator(localPouch, remote, {
+      beforeLive: () => this.reconcileOnce(),
+      serverCheck: createServerCheck(this.settings),
+    });
     this.unsubscribers.push(
       this.replicator.onStatus((s, d) => this.statusBar.update(s, d))
     );

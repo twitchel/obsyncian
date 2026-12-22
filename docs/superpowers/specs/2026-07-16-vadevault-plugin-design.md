@@ -124,6 +124,13 @@ Because the gateway's access token cannot create databases (vaults are
 admin-provisioned server-side), the remote PouchDB is opened with
 `skip_setup: true` so PouchDB never attempts to probe-create the database.
 
+**Server version check.** Before sync starts, and on Test connection, the plugin
+reads the public `GET <origin>/api/version` (no token), which returns
+`{"version", "apiLevel"}`. It compares `apiLevel` only, against the built-in
+`MIN_API_LEVEL` (1, server 0.2.0). A lower level, a 404, or a body with no integer
+`apiLevel` is fatal: "This server is too old for this plugin. Update the VadeVault
+server to 0.2.0 or later." A network error or a 5xx is not: the normal retry runs.
+
 ## CORS / requestUrl fetch
 
 PouchDB's HTTP adapter uses `fetch`, which inside Obsidian's Electron renderer is
