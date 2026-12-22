@@ -7,8 +7,8 @@ import { VaultWriter } from "../../src/vault/VaultWriter";
 import { ChangeSuppressor } from "../../src/vault/ChangeSuppressor";
 import { createMemoryPouch } from "../helpers/pouch";
 import { FakeVaultAdapter } from "../helpers/FakeVaultAdapter";
-import { makeNoteDoc } from "../../src/model/FileDoc";
-import { CHUNK_BYTES, chunkFileDoc } from "../../src/model/ChunkDoc";
+import { makeBinaryDoc, makeNoteDoc } from "../../src/model/FileDoc";
+import { BINARY_CHUNK_RAW_BYTES, CHUNK_BYTES, chunkFileDoc } from "../../src/model/ChunkDoc";
 import { sha256Js } from "../../src/model/sha256";
 
 // Three chunks: two full ones, then "tail".
@@ -153,11 +153,41 @@ describe("Reconciler", () => {
     });
   });
 
+  describe("binaries", () => {
+    const IMAGE = Uint8Array.from({ length: BINARY_CHUNK_RAW_BYTES + 10 }, (_, i) => (i * 5 + (i >> 8)) & 255);
+
+    it("pushes a vault-only binary into the DB", async () => {
+      const { db, adapter, reconciler } = setup();
+      adapter.now = 10;
+      await adapter.writeBinary("img/p.png", IMAGE.slice().buffer);
+      await reconciler.run();
+      const doc = await db.getFile("f:img/p.png");
+      expect(doc).toMatchObject({ type: "binary", size: IMAGE.length });
+      expect(await db.readBinaryChildren(doc?.children ?? [], doc?.size ?? -1)).toEqual({ ok: true, data: IMAGE });
+    });
+
+    it("writes a DB-only binary into the vault", async () => {
+      const { db, adapter, reconciler } = setup();
+      await db.putFile(makeBinaryDoc("img/p.png", IMAGE, { mtime: 5, ctime: 5 }));
+      await reconciler.run();
+      expect(new Uint8Array(await adapter.readBinary("img/p.png"))).toEqual(IMAGE);
+    });
+
+    it("DB newer than vault overwrites a binary", async () => {
+      const { db, adapter, reconciler } = setup();
+      adapter.now = 1;
+      await adapter.writeBinary("p.png", new Uint8Array([1, 2, 3]).buffer);
+      await db.putFile(makeBinaryDoc("p.png", IMAGE, { mtime: 100, ctime: 1 }));
+      await reconciler.run();
+      expect(new Uint8Array(await adapter.readBinary("p.png"))).toEqual(IMAGE);
+    });
+  });
+
   it("ignores v1 docs and docs with an unknown prefix", async () => {
     const { pouch, adapter, reconciler } = setup();
     await pouch.put({ _id: "a.md", type: "note", path: "a.md", content: "v1", mtime: 5, ctime: 5, size: 2 });
     await pouch.put({ _id: "x:b.md", type: "note", format: 2, path: "b.md", content: "x", mtime: 5, ctime: 5, size: 1 });
     await reconciler.run();
-    expect(await adapter.listNotes()).toEqual([]);
+    expect(await adapter.listFiles()).toEqual([]);
   });
 });

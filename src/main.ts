@@ -1,6 +1,6 @@
 // src/main.ts
 import { Notice, Plugin, SecretStorage, TAbstractFile, TFile, TFolder } from "obsidian";
-import { VadeVaultSettings, settingsError, toPersisted } from "./settings";
+import { VadeVaultSettings, maxFileBytes, settingsError, toPersisted } from "./settings";
 import type { SecretStore } from "./secrets/SecretStore";
 import { migrateToken, setAccessToken } from "./secrets/accessToken";
 import { localDbName } from "./db/localDbName";
@@ -12,6 +12,7 @@ import { ObsidianVaultAdapter } from "./vault/ObsidianVaultAdapter";
 import { ChangeSuppressor } from "./vault/ChangeSuppressor";
 import { VaultEntryKind, VaultWatcher } from "./vault/VaultWatcher";
 import { VaultWriter } from "./vault/VaultWriter";
+import { FileSizeLimit } from "./vault/FileSizeLimit";
 import { Reconciler } from "./sync/Reconciler";
 import { reconcileSafely } from "./sync/reconcileSafely";
 import { scrubError } from "./errors";
@@ -67,8 +68,14 @@ export default class VadeVaultPlugin extends Plugin {
 
     const adapter = new ObsidianVaultAdapter(this.app.vault);
     const suppressor = new ChangeSuppressor();
-    this.watcher = new VaultWatcher(this.localDb, adapter, suppressor);
-    this.writer = new VaultWriter(adapter, suppressor, this.localDb);
+    // One limit for both directions. It reads the setting on each call, so a
+    // change applies with no reload.
+    const limit = new FileSizeLimit(
+      () => maxFileBytes(this.settings),
+      (m) => new Notice(`VadeVault: ${m}`)
+    );
+    this.watcher = new VaultWatcher(this.localDb, adapter, suppressor, limit);
+    this.writer = new VaultWriter(adapter, suppressor, this.localDb, limit);
     this.unsubscribers.push(this.writer.onPendingCount((n) => this.statusBar.setPending(n)));
     this.reconciler = new Reconciler(this.localDb, adapter, this.watcher, this.writer);
 

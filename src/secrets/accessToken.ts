@@ -1,5 +1,11 @@
 // src/secrets/accessToken.ts
-import { DEFAULT_ACCESS_TOKEN_SECRET_ID, PersistedSettings, VadeVaultSettings, toPersisted } from "../settings";
+import {
+  DEFAULT_ACCESS_TOKEN_SECRET_ID,
+  PersistedSettings,
+  VadeVaultSettings,
+  toPersisted,
+  validMaxFileMB,
+} from "../settings";
 import type { SecretStore } from "./SecretStore";
 
 export interface TokenMigration {
@@ -19,6 +25,7 @@ export function migrateToken(data: unknown, store: SecretStore | null): TokenMig
   const settings: VadeVaultSettings = {
     vaultLocation: typeof raw.vaultLocation === "string" ? raw.vaultLocation : "",
     accessTokenSecretId: id,
+    maxFileMB: validMaxFileMB(raw.maxFileMB),
     accessToken: "",
   };
   // Below minAppVersion there is no store: not configured, data.json untouched.

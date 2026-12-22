@@ -14,13 +14,17 @@ export interface ChunkDoc {
 export const CHUNK_ID_PREFIX = "h:";
 // Writer target for one chunk, in UTF-8 bytes of data.
 export const CHUNK_BYTES = 256 * 1024;
+// A binary splits its raw bytes at this size: 4/3 of it is exactly CHUNK_BYTES
+// of base64, with no padding, so each chunk decodes alone.
+export const BINARY_CHUNK_RAW_BYTES = (CHUNK_BYTES / 4) * 3;
 // A note of this many UTF-8 bytes or less stays inline in content.
 export const INLINE_MAX_BYTES = 256 * 1024;
 // A reader refuses a larger chunk: a memory guard against a hostile server.
 export const MAX_CHUNK_BYTES = 1024 * 1024;
 
-// A hard ceiling on the size of one file doc from an untrusted source, in UTF-8
-// bytes. The user size setting (#12) can only be lower.
+// A hard ceiling on the size of one file doc from an untrusted source, in file
+// bytes (see FileDoc size). The stored base64 of a binary is 4/3 of this. The
+// user size setting can only be lower.
 export const MAX_FILE_BYTES = 64 * 1024 * 1024;
 
 const CHUNK_ID = /^h:[0-9a-f]{64}$/;
@@ -79,16 +83,27 @@ export async function makeChunkDoc(data: string, sha256: Sha256Hex): Promise<Chu
   return { _id: CHUNK_ID_PREFIX + (await sha256(utf8.encode(data))), type: "chunk", data };
 }
 
-// The stored form of a file doc: inline at INLINE_MAX_BYTES or less, else a
-// doc with children plus the chunks in file order (a repeated chunk repeats).
+// Base64 pieces of CHUNK_BYTES chars. The cut is on a 4-char group, so it is
+// the cut of the raw bytes at BINARY_CHUNK_RAW_BYTES.
+function splitBase64(b64: string): string[] {
+  const pieces: string[] = [];
+  for (let i = 0; i < b64.length; i += CHUNK_BYTES) pieces.push(b64.slice(i, i + CHUNK_BYTES));
+  return pieces;
+}
+
+// The stored form of a file doc: a note stays inline at INLINE_MAX_BYTES or
+// less; a larger note and every binary get children plus the chunks in file
+// order (a repeated chunk repeats). An empty binary has zero children.
 export async function chunkFileDoc(
   doc: FileDoc,
   sha256: Sha256Hex
 ): Promise<{ file: FileDoc; chunks: ChunkDoc[] }> {
   if (doc.deleted || typeof doc.content !== "string") return { file: doc, chunks: [] };
-  if (utf8ByteLength(doc.content) <= INLINE_MAX_BYTES) return { file: doc, chunks: [] };
+  const binary = doc.type === "binary";
+  if (!binary && utf8ByteLength(doc.content) <= INLINE_MAX_BYTES) return { file: doc, chunks: [] };
   const chunks: ChunkDoc[] = [];
-  for (const piece of splitText(doc.content)) chunks.push(await makeChunkDoc(piece, sha256));
+  const pieces = binary ? splitBase64(doc.content) : splitText(doc.content);
+  for (const piece of pieces) chunks.push(await makeChunkDoc(piece, sha256));
   const inline: InlineFileDoc = doc;
   return {
     file: {

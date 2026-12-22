@@ -6,13 +6,25 @@ import { ChangeSuppressor } from "../../src/vault/ChangeSuppressor";
 import { createMemoryPouch } from "../helpers/pouch";
 import { FakeVaultAdapter } from "../helpers/FakeVaultAdapter";
 import { makeNoteDoc } from "../../src/model/FileDoc";
+import { BINARY_CHUNK_RAW_BYTES } from "../../src/model/ChunkDoc";
+import { FileSizeLimit } from "../../src/vault/FileSizeLimit";
 
-function setup() {
-  const db = new LocalDatabase(createMemoryPouch());
+function setup(maxBytes?: number) {
+  const pouch = createMemoryPouch();
+  const db = new LocalDatabase(pouch);
   const adapter = new FakeVaultAdapter();
   const suppressor = new ChangeSuppressor();
-  const watcher = new VaultWatcher(db, adapter, suppressor);
-  return { db, adapter, suppressor, watcher };
+  const notices: string[] = [];
+  const limit = new FileSizeLimit(maxBytes === undefined ? undefined : () => maxBytes, (m) => notices.push(m));
+  const watcher = new VaultWatcher(db, adapter, suppressor, limit);
+  return { pouch, db, adapter, suppressor, watcher, notices };
+}
+
+// Over one binary chunk, with all 256 byte values.
+const IMAGE = Uint8Array.from({ length: BINARY_CHUNK_RAW_BYTES + 300 }, (_, i) => (i * 13 + (i >> 8)) & 255);
+
+async function chunkCount(pouch: PouchDB.Database): Promise<number> {
+  return (await pouch.allDocs({ startkey: "h:", endkey: "h;" })).rows.length;
 }
 
 describe("VaultWatcher", () => {
@@ -23,11 +35,82 @@ describe("VaultWatcher", () => {
     expect((await db.getFile("f:a.md"))?.content).toBe("hello");
   });
 
-  it("ignores non-note paths", async () => {
+  it("pushes a non-note file as a chunked binary doc", async () => {
     const { db, adapter, watcher } = setup();
-    await adapter.write("img/p.png", "x");
+    await adapter.writeBinary("img/p.png", IMAGE.slice().buffer);
     await watcher.onCreateOrModify("img/p.png");
-    expect(await db.getFile("f:img/p.png")).toBeNull();
+    const doc = await db.getFile("f:img/p.png");
+    expect(doc).toMatchObject({ type: "binary", path: "img/p.png", size: IMAGE.length });
+    expect(doc?.children).toHaveLength(2);
+    expect(await db.readBinaryChildren(doc?.children ?? [], doc?.size ?? -1)).toEqual({ ok: true, data: IMAGE });
+  });
+
+  it("keeps a .md file a note, inline when small", async () => {
+    const { db, adapter, watcher } = setup();
+    await adapter.write("Notes/a.md", "hello");
+    await watcher.onCreateOrModify("Notes/a.md");
+    const doc = await db.getFile("f:Notes/a.md");
+    expect(doc).toMatchObject({ type: "note", content: "hello", size: 5 });
+    expect(doc?.children).toBeUndefined();
+  });
+
+  it("skips and reports a local file over the size limit, once per path", async () => {
+    const { db, adapter, watcher, notices } = setup(1000);
+    const read = vi.spyOn(adapter, "readBinary");
+    await adapter.writeBinary("big.png", new Uint8Array(1001).buffer);
+    await watcher.onCreateOrModify("big.png");
+    await watcher.onCreateOrModify("big.png");
+    expect(await db.getFile("f:big.png")).toBeNull();
+    expect(read).not.toHaveBeenCalled();
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toContain("big.png");
+
+    await adapter.write("big.md", "x".repeat(1001));
+    await watcher.onCreateOrModify("big.md");
+    expect(await db.getFile("f:big.md")).toBeNull();
+    expect(notices).toHaveLength(2);
+
+    await adapter.writeBinary("ok.png", new Uint8Array(1000).buffer);
+    await watcher.onCreateOrModify("ok.png");
+    expect((await db.getFile("f:ok.png"))?.size).toBe(1000);
+  });
+
+  it("onRename moves a binary and reuses its chunks", async () => {
+    const { pouch, db, adapter, watcher } = setup();
+    await adapter.writeBinary("img/a.png", IMAGE.slice().buffer);
+    await watcher.onCreateOrModify("img/a.png");
+    const before = await db.getFile("f:img/a.png");
+    const chunks = await chunkCount(pouch);
+
+    await adapter.delete("img/a.png");
+    await adapter.writeBinary("pics/b.png", IMAGE.slice().buffer);
+    await watcher.onRename("img/a.png", "pics/b.png", "file");
+
+    expect(await db.getFile("f:img/a.png")).toMatchObject({ type: "binary", deleted: true });
+    const after = await db.getFile("f:pics/b.png");
+    expect(after).toMatchObject({ type: "binary", path: "pics/b.png", size: IMAGE.length });
+    expect(after?.children).toEqual(before?.children);
+    expect(await chunkCount(pouch)).toBe(chunks);
+  });
+
+  it("onRename of a folder moves the binaries under it", async () => {
+    const { db, adapter, watcher } = setup();
+    await adapter.writeBinary("Old/p.png", IMAGE.slice().buffer);
+    await watcher.onCreateOrModify("Old/p.png");
+    await adapter.delete("Old/p.png");
+    await adapter.writeBinary("New/p.png", IMAGE.slice().buffer);
+    await watcher.onRename("Old", "New", "folder");
+    expect((await db.getFile("f:Old/p.png"))?.deleted).toBe(true);
+    expect((await db.getFile("f:New/p.png"))?.size).toBe(IMAGE.length);
+  });
+
+  it("does not push binaries under dot-folders", async () => {
+    const { db, adapter, watcher } = setup();
+    await adapter.writeBinary(".obsidian/icon.png", IMAGE.slice().buffer);
+    await adapter.writeBinary("a/.trash/p.png", IMAGE.slice().buffer);
+    await watcher.onCreateOrModify(".obsidian/icon.png");
+    await watcher.onCreateOrModify("a/.trash/p.png");
+    expect(await db.allFiles()).toEqual([]);
   });
 
   it("skips suppressed paths (self-inflicted echo)", async () => {

@@ -63,7 +63,7 @@ describe("migrateToken", () => {
 
   it("gives defaults for missing data", () => {
     const r = migrateToken(null, new FakeStore());
-    expect(r.settings).toEqual({ vaultLocation: "", accessTokenSecretId: ID, accessToken: "" });
+    expect(r.settings).toEqual({ vaultLocation: "", accessTokenSecretId: ID, maxFileMB: 50, accessToken: "" });
     expect(r.save).toBeNull();
   });
 
@@ -75,7 +75,13 @@ describe("migrateToken", () => {
     expect(r.save).not.toBeNull();
     expect(r.save).not.toHaveProperty("accessToken");
     expect(JSON.stringify(r.save)).not.toContain(TOKEN);
-    expect(r.save).toEqual({ vaultLocation: LOC, accessTokenSecretId: ID });
+    expect(r.save).toEqual({ vaultLocation: LOC, accessTokenSecretId: ID, maxFileMB: 50 });
+  });
+
+  it("keeps the saved maximum file size, and the default for a bad value", () => {
+    expect(migrateToken({ maxFileMB: 20 }, new FakeStore()).settings.maxFileMB).toBe(20);
+    expect(migrateToken({ maxFileMB: "big" }, new FakeStore()).settings.maxFileMB).toBe(50);
+    expect(migrateToken({ maxFileMB: -3 }, new FakeStore()).settings.maxFileMB).toBe(50);
   });
 
   it("uses the stored secret id", () => {
@@ -111,14 +117,14 @@ describe("migrateToken", () => {
     const r = migrateToken({ vaultLocation: LOC, accessToken: TOKEN }, store);
     expect(store.get(ID)).toBe(TOKEN);
     expect(r.settings.accessToken).toBe(TOKEN);
-    expect(r.save).toEqual({ vaultLocation: LOC, accessTokenSecretId: ID });
+    expect(r.save).toEqual({ vaultLocation: LOC, accessTokenSecretId: ID, maxFileMB: 50 });
   });
 
   it("saves again when the store already holds the token", () => {
     const store = new FakeStore();
     store.set(ID, TOKEN);
     const r = migrateToken({ vaultLocation: LOC, accessToken: TOKEN }, store);
-    expect(r.save).toEqual({ vaultLocation: LOC, accessTokenSecretId: ID });
+    expect(r.save).toEqual({ vaultLocation: LOC, accessTokenSecretId: ID, maxFileMB: 50 });
   });
 
   it("is idempotent: a second run changes nothing", () => {

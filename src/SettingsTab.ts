@@ -1,11 +1,18 @@
 // src/SettingsTab.ts
 import { App, Notice, PluginSettingTab, SecretComponent, Setting } from "obsidian";
 import type VadeVaultPlugin from "./main";
-import { DEFAULT_ACCESS_TOKEN_SECRET_ID, isInsecureRemote, settingsError } from "./settings";
+import {
+  DEFAULT_ACCESS_TOKEN_SECRET_ID,
+  DEFAULT_MAX_FILE_MB,
+  isInsecureRemote,
+  settingsError,
+} from "./settings";
+import { MAX_FILE_BYTES } from "./model/ChunkDoc";
 import { createRemotePouch } from "./db/createPouch";
 import { Replicator } from "./db/Replicator";
 
 const SECRET_ID_PATTERN = /^[a-z0-9-]+$/;
+const MAX_FILE_MB = MAX_FILE_BYTES / (1024 * 1024);
 
 export class VadeVaultSettingTab extends PluginSettingTab {
   constructor(app: App, private plugin: VadeVaultPlugin) {
@@ -76,6 +83,22 @@ export class VadeVaultSettingTab extends PluginSettingTab {
             this.plugin.settings.accessToken = this.plugin.secretStore()?.get(id) ?? "";
             await this.plugin.saveSettings();
           })
+      );
+
+    // A value that is not a positive number is not saved.
+    new Setting(containerEl)
+      .setName("Maximum file size (MB)")
+      .setDesc(
+        `A larger file does not sync, in either direction. 1 MB is 1,048,576 bytes. ` +
+          `The default is ${DEFAULT_MAX_FILE_MB}. The highest value is ${MAX_FILE_MB}.`
+      )
+      .addText((t) =>
+        t.setValue(String(this.plugin.settings.maxFileMB)).onChange(async (v) => {
+          const mb = Number(v.trim());
+          if (!Number.isFinite(mb) || mb <= 0) return;
+          this.plugin.settings.maxFileMB = Math.min(mb, MAX_FILE_MB);
+          await this.plugin.saveSettings();
+        })
       );
 
     new Setting(containerEl)

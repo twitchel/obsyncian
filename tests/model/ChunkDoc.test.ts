@@ -1,6 +1,7 @@
 // tests/model/ChunkDoc.test.ts
 import { describe, it, expect } from "vitest";
 import {
+  BINARY_CHUNK_RAW_BYTES,
   CHUNK_BYTES,
   INLINE_MAX_BYTES,
   MAX_CHUNK_BYTES,
@@ -11,7 +12,8 @@ import {
   utf8ByteLength,
   verifyChunk,
 } from "../../src/model/ChunkDoc";
-import { makeNoteDoc } from "../../src/model/FileDoc";
+import { makeBinaryDoc, makeNoteDoc, makeTombstone } from "../../src/model/FileDoc";
+import { decodeBase64 } from "../../src/model/base64";
 import { sha256Js, sha256Subtle } from "../../src/model/sha256";
 
 const utf8 = new TextEncoder();
@@ -22,6 +24,12 @@ describe("sizes", () => {
     expect(CHUNK_BYTES).toBe(256 * 1024);
     expect(INLINE_MAX_BYTES).toBe(256 * 1024);
     expect(MAX_CHUNK_BYTES).toBe(1024 * 1024);
+  });
+
+  // 192 KiB is a multiple of 3, so a full binary chunk has no base64 padding.
+  it("splits binaries at 192 KiB raw, which is exactly CHUNK_BYTES of base64", () => {
+    expect(BINARY_CHUNK_RAW_BYTES).toBe(192 * 1024);
+    expect((BINARY_CHUNK_RAW_BYTES / 3) * 4).toBe(CHUNK_BYTES);
   });
 });
 
@@ -189,5 +197,55 @@ describe("verifyChunk", () => {
     const doc = await good("hello");
     const other = await good("other");
     expect(await verifyChunk(other._id, doc, sha256Js)).toEqual({ ok: false, reason: "malformed" });
+  });
+});
+
+describe("chunkFileDoc for a binary", () => {
+  // Every byte value, repeated, so each chunk holds different data.
+  function bytes(n: number): Uint8Array {
+    return Uint8Array.from({ length: n }, (_, i) => (i * 7 + (i >> 8)) & 255);
+  }
+
+  it("splits at 192 KiB raw into 256 KiB base64 chunks that each decode alone", async () => {
+    const raw = bytes(BINARY_CHUNK_RAW_BYTES * 2 + 5);
+    const { file, chunks } = await chunkFileDoc(makeBinaryDoc("p.bin", raw, stat), sha256Js);
+    expect(chunks.map((c) => c.data.length)).toEqual([CHUNK_BYTES, CHUNK_BYTES, 8]);
+    expect(chunks[0].data.includes("=")).toBe(false);
+    expect(chunks[1].data.includes("=")).toBe(false);
+    const decoded = chunks.map((c) => decodeBase64(c.data));
+    expect(decoded.map((d) => d?.length)).toEqual([BINARY_CHUNK_RAW_BYTES, BINARY_CHUNK_RAW_BYTES, 5]);
+    expect(decoded[0]).toEqual(raw.subarray(0, BINARY_CHUNK_RAW_BYTES));
+    expect(decoded[2]).toEqual(raw.subarray(BINARY_CHUNK_RAW_BYTES * 2));
+    expect(file).toEqual({
+      _id: "f:p.bin",
+      type: "binary",
+      format: 2,
+      path: "p.bin",
+      mtime: 1,
+      ctime: 1,
+      size: raw.length,
+      children: chunks.map((c) => c._id),
+    });
+  });
+
+  it("chunks a small binary too: a binary never stays inline", async () => {
+    const { file, chunks } = await chunkFileDoc(makeBinaryDoc("p.png", bytes(3), stat), sha256Js);
+    expect(file.content).toBeUndefined();
+    expect(file.children).toHaveLength(1);
+    expect(chunks.map((c) => c.data)).toEqual([makeBinaryDoc("p.png", bytes(3), stat).content]);
+  });
+
+  it("stores an empty binary as zero children", async () => {
+    const { file, chunks } = await chunkFileDoc(makeBinaryDoc("empty.bin", new Uint8Array(0), stat), sha256Js);
+    expect(file).toMatchObject({ size: 0, children: [] });
+    expect(file.content).toBeUndefined();
+    expect(chunks).toEqual([]);
+  });
+
+  it("does not chunk a binary tombstone", async () => {
+    const tomb = makeTombstone(makeBinaryDoc("p.png", bytes(3), stat), 2);
+    const { file, chunks } = await chunkFileDoc(tomb, sha256Js);
+    expect(file).toBe(tomb);
+    expect(chunks).toEqual([]);
   });
 });

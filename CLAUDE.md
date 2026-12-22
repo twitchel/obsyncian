@@ -4,7 +4,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Repository state
 
-v0.1 (notes-only) is implemented: all 14 tasks of the plan below are built and green.
+v0.1 (notes) is implemented: all 14 tasks of the plan below are built and green.
+v0.3 adds the format 2 docs, chunks and binary files of
+`docs/superpowers/specs/2026-12-22-v2-data-model.md`.
 
 - `docs/superpowers/specs/2026-07-16-vadevault-plugin-design.md` — approved design (the "why")
 - `docs/superpowers/plans/2026-07-16-vadevault-notes-sync.md` — task-by-task plan for v0.1 (the "how"), Tasks 1–14
@@ -75,9 +77,10 @@ is a design regression even if tests pass.
 
 ## Architecture
 
-PouchDB is embedded in the plugin as a local mirror of the vault; each note is one
-document. PouchDB's own `sync({ live: true, retry: true })` provides bidirectional
-replication, revisions, and conflict detection — we build only the Obsidian glue.
+PouchDB is embedded in the plugin as a local mirror of the vault; each vault file is
+one file doc, plus chunk docs when it is large or binary. PouchDB's own
+`sync({ live: true, retry: true })` provides bidirectional replication, revisions,
+and conflict detection — we build only the Obsidian glue.
 
 **Connection model.** The plugin's sole backend is the VadeVault server gateway (a
 sibling repo): an authenticating reverse proxy that speaks the CouchDB replication
@@ -110,18 +113,20 @@ Do not add a Node-only import.
 
 **Module map** (v0.1; see the spec for the full post-v0.1 tree):
 
-- `src/model/FileDoc.ts` — format 2 doc schema (inline `content` or `children`), `encodeFileId`/`decodeFileId` (`f:` + path), `makeNoteDoc`/`isNote`
-- `src/model/ChunkDoc.ts` — chunk doc (`h:` + SHA-256), 256 KiB code-point-safe splitter, inline threshold, `verifyChunk` (pure)
+- `src/model/FileDoc.ts` — format 2 doc schema (inline `content` or `children`), `encodeFileId`/`decodeFileId` (`f:` + path), `makeNoteDoc`/`makeBinaryDoc`, `isNote` (`.md` is a note, all else a binary)
+- `src/model/ChunkDoc.ts` — chunk doc (`h:` + SHA-256), 256 KiB code-point-safe splitter, binary split at 192 KiB raw (256 KiB of base64), inline threshold, `verifyChunk` (pure)
+- `src/model/base64.ts` — base64 encode and decode with no Node `Buffer` (pure)
 - `src/model/sha256.ts` — Web Crypto SHA-256 with a plain-JS fallback, injectable (pure)
-- `src/settings.ts` — settings types, validation, `toPersisted`
+- `src/settings.ts` — settings types, validation, `toPersisted`, `maxFileBytes`
 - `src/secrets/{SecretStore,accessToken}.ts` — SecretStorage seam, token migration and write-and-read-back
-- `src/db/LocalDatabase.ts` — CRUD + changes feed over an injected PouchDB; reads only `f:` ids with `format: 2`; chunks before the file doc; `readChildren` checks each hash
+- `src/db/LocalDatabase.ts` — CRUD + changes feed over an injected PouchDB; reads only `f:` ids with `format: 2`; chunks before the file doc; `readChildren`/`readBinaryChildren` check each hash and the `size`
 - `src/db/Replicator.ts` — live sync (`batch_size: 50`, `batches_limit: 4`), `SyncStatus` events, `testConnection()`
 - `src/db/{httpAuth,obsidianFetch,createPouch}.ts` — auth (pure), CORS-free fetch, handle factories
-- `src/vault/VaultAdapter.ts` — the Obsidian seam (fake in tests)
+- `src/vault/VaultAdapter.ts` — the Obsidian seam, text and binary (fake in tests)
 - `src/vault/VaultWatcher.ts` — vault events → DB
 - `src/vault/VaultWriter.ts` + `pathSafety.ts` — DB changes → vault, path-guarded; never writes part of a file
 - `src/vault/PendingChunks.ts` — file docs that wait for chunks, by path (pure, in memory)
+- `src/vault/FileSizeLimit.ts` — the user's maximum file size for both directions; one Notice per path (pure)
 - `src/vault/ChangeSuppressor.ts` — loop prevention
 - `src/sync/Reconciler.ts` — startup vault↔DB reconciliation by mtime
 - `src/ui/StatusBar.ts`, `src/SettingsTab.ts`, `src/main.ts` — UI and wiring
@@ -130,15 +135,18 @@ Do not add a Node-only import.
 pushes. Remote change → replication pulls → `LocalDatabase` changes feed →
 `VaultWriter.apply` → vault. Each DB→vault write calls `ChangeSuppressor.suppress(path)`
 so the echoed vault event is consumed once and does not loop back, with a
-content-equality check as a second guard. A failed write releases its suppression —
-leaving it armed would swallow the user's next real edit to that path.
+content-equality check as a second guard (text for a note, size then bytes for a
+binary). A failed write releases its suppression — leaving it armed would swallow
+the user's next real edit to that path.
 
 **Chunks.** A note over 256 KiB of UTF-8 is stored as `h:` chunk docs plus a file doc
-with `children`. `putFile` writes the missing chunks first, then the file doc. No
-transaction covers both, so the reader gives the safety: `VaultWriter` never writes
-or deletes while a chunk is missing or fails its hash. It keeps the doc in
-`PendingChunks`, and the feed's chunk arrivals (`VaultWriter.chunkArrived`) retry it
-from the current winning doc. A tombstone applies at once. The map is not stored:
+with `children`. A binary always uses chunks: base64 pieces of 256 KiB (192 KiB
+raw). Its `size` is the raw byte count; `readBinaryChildren` compares it with the
+decoded length, computed from the base64 lengths before any decode. `putFile` writes
+the missing chunks first, then the file doc. No transaction covers both, so the
+reader gives the safety: `VaultWriter` never writes or deletes while a chunk is
+missing or fails its hash. It keeps the doc in `PendingChunks`, and the feed's chunk
+arrivals (`VaultWriter.chunkArrived`) retry it from the current winning doc. A tombstone applies at once. The map is not stored:
 the `Reconciler` tries all file docs again on each start.
 
 **Startup ordering.** `main.ts` must finish `Reconciler.run()` before subscribing the
@@ -151,12 +159,19 @@ The migration finishes before the Reconciler. If another device holds the claim,
 start-up `create` events of Obsidian would write `f:` docs before the migration.
 
 **Folder events.** Obsidian fires one event per folder, not per child, so
-`VaultWatcher` fans folder deletes and renames out to the notes beneath them, with
+`VaultWatcher` fans folder deletes and renames out to the files beneath them, with
 an `allDocs` key range on `f:<folder>/` (`LocalDatabase.filesUnder`).
 
-## v0.1 scope
+**Size limit.** A file over the user's maximum (`maxFileMB`, default 50, 1 MB =
+1,048,576 bytes) is skipped and reported once per path, in both directions
+(`FileSizeLimit`). The setting never goes above `MAX_FILE_BYTES` (64 MB). The
+watcher checks the stat first, so it never reads a file over the limit.
 
-Notes-only: `.md` files, whole-file documents (no chunking), no binaries, no
-encryption, no manual conflict UI — conflicts are last-write-wins via PouchDB's
-deterministic winner. Chunking/binaries, conflict UI, encryption, and hardening are
-later milestones with their own plans; don't pull them forward.
+## Scope
+
+All vault files outside dot-folders: `.md` files are notes (UTF-8 text), every other
+file is a binary (base64). Small notes stay inline; large notes and all binaries use
+chunks. No encryption, no manual conflict UI — conflicts are last-write-wins via
+PouchDB's deterministic winner. No streaming: a file is held whole in memory while it
+syncs. Conflict UI, encryption, and hardening are later milestones with their own
+plans; don't pull them forward.

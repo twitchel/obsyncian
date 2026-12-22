@@ -1,13 +1,39 @@
 // tests/db/LocalDatabase.test.ts
 import { describe, it, expect, vi } from "vitest";
 import { LocalDatabase } from "../../src/db/LocalDatabase";
-import { makeNoteDoc } from "../../src/model/FileDoc";
-import { CHUNK_BYTES, INLINE_MAX_BYTES, MAX_FILE_BYTES, makeChunkDoc } from "../../src/model/ChunkDoc";
+import { makeBinaryDoc, makeNoteDoc } from "../../src/model/FileDoc";
+import {
+  BINARY_CHUNK_RAW_BYTES,
+  CHUNK_BYTES,
+  INLINE_MAX_BYTES,
+  MAX_FILE_BYTES,
+  makeChunkDoc,
+} from "../../src/model/ChunkDoc";
+import { encodeBase64 } from "../../src/model/base64";
 import { sha256Js } from "../../src/model/sha256";
 import { createMemoryPouch } from "../helpers/pouch";
 
 // Three chunks: two full ones, then "tail".
 const LARGE = "a".repeat(CHUNK_BYTES) + "b".repeat(CHUNK_BYTES) + "tail";
+
+// An image-like file: the PNG signature, then all 256 byte values.
+const PNG = Uint8Array.from([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+  ...Array.from({ length: 256 }, (_, i) => i),
+]);
+
+// A PDF-like file over two binary chunks: a text header, then all 256 byte
+// values in a varying order, then a text trailer.
+function pdfLike(): Uint8Array {
+  const head = new TextEncoder().encode("%PDF-1.7\n%\xe2\xe3\xcf\xd3\n");
+  const tail = new TextEncoder().encode("\n%%EOF\n");
+  const body = Uint8Array.from({ length: BINARY_CHUNK_RAW_BYTES * 2 + 1000 }, (_, i) => (i * 31 + (i >> 9)) & 255);
+  const out = new Uint8Array(head.length + body.length + tail.length);
+  out.set(head, 0);
+  out.set(body, head.length);
+  out.set(tail, head.length + body.length);
+  return out;
+}
 
 async function chunkIds(pouch: PouchDB.Database): Promise<string[]> {
   const res = await pouch.allDocs({ startkey: "h:", endkey: "h;" });
@@ -307,6 +333,99 @@ describe("LocalDatabase", () => {
       const got = await db.getFile("f:big.md");
       expect(got).toMatchObject({ deleted: true, content: "", size: 0 });
       expect(got?.children).toBeUndefined();
+    });
+  });
+
+  describe("binary files", () => {
+    it.each([
+      ["image-like", PNG],
+      ["PDF-like", pdfLike()],
+    ])("round-trips %s bytes through putFile and readBinaryChildren", async (_label, bytes) => {
+      const pouch = createMemoryPouch();
+      const db = new LocalDatabase(pouch);
+      await db.putFile(makeBinaryDoc("files/f.bin", bytes, { mtime: 1, ctime: 1 }));
+      const got = await db.getFile("f:files/f.bin");
+      expect(got).toMatchObject({ type: "binary", size: bytes.length });
+      expect(got?.content).toBeUndefined();
+      expect(got?.children).toHaveLength(Math.ceil(bytes.length / BINARY_CHUNK_RAW_BYTES));
+      expect(await db.readBinaryChildren(got?.children ?? [], got?.size ?? -1)).toEqual({ ok: true, data: bytes });
+    });
+
+    it("counts size in raw bytes and refuses a forged size", async () => {
+      const pouch = createMemoryPouch();
+      const db = new LocalDatabase(pouch);
+      const bytes = pdfLike();
+      const stored = await db.putFile(makeBinaryDoc("f.pdf", bytes, { mtime: 1, ctime: 1 }));
+      const ids = stored.children ?? [];
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      for (const forged of [bytes.length - 1, bytes.length + 1, Math.ceil((bytes.length * 4) / 3)]) {
+        expect(await db.readBinaryChildren(ids, forged)).toMatchObject({ ok: false, refused: expect.any(String) });
+      }
+      warn.mockRestore();
+      expect(await db.readBinaryChildren(ids, bytes.length)).toMatchObject({ ok: true });
+    });
+
+    it("refuses a chunk whose hash matches but whose data is not base64", async () => {
+      const pouch = createMemoryPouch();
+      const db = new LocalDatabase(pouch);
+      const bad = await makeChunkDoc("not base64!", sha256Js);
+      await pouch.put(bad);
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      expect(await db.readBinaryChildren([bad._id], 8)).toMatchObject({ ok: false, refused: expect.any(String) });
+      warn.mockRestore();
+    });
+
+    it("reports missing chunks of a binary without a partial result", async () => {
+      const pouch = createMemoryPouch();
+      const db = new LocalDatabase(pouch);
+      const a = await makeChunkDoc(encodeBase64(PNG), sha256Js);
+      expect(await db.readBinaryChildren([a._id], PNG.length)).toEqual({ ok: false, missing: [a._id] });
+    });
+
+    it("refuses a decoded total over MAX_FILE_BYTES", async () => {
+      const pouch = createMemoryPouch();
+      const db = new LocalDatabase(pouch);
+      const a = await makeChunkDoc(encodeBase64(new Uint8Array(BINARY_CHUNK_RAW_BYTES)), sha256Js);
+      await pouch.put(a);
+      const n = MAX_FILE_BYTES / BINARY_CHUNK_RAW_BYTES + 1;
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      const res = await db.readBinaryChildren(Array(Math.ceil(n)).fill(a._id), Math.ceil(n) * BINARY_CHUNK_RAW_BYTES);
+      expect(res).toMatchObject({ ok: false, refused: expect.any(String) });
+      warn.mockRestore();
+    });
+
+    it("deleteFile writes an inline binary tombstone", async () => {
+      const db = new LocalDatabase(createMemoryPouch());
+      await db.putFile(makeBinaryDoc("p.png", PNG, { mtime: 1, ctime: 1 }));
+      await db.deleteFile("f:p.png");
+      const got = await db.getFile("f:p.png");
+      expect(got).toMatchObject({ type: "binary", deleted: true, content: "", size: 0 });
+      expect(got?.children).toBeUndefined();
+    });
+
+    it("onChange fires for binary docs", async () => {
+      const db = new LocalDatabase(createMemoryPouch());
+      const seen: string[] = [];
+      const unsub = db.onChange((d) => seen.push(`${d._id}:${d.type}`));
+      await db.putFile(makeBinaryDoc("p.png", PNG, { mtime: 1, ctime: 1 }));
+      await new Promise((r) => setTimeout(r, 100));
+      unsub();
+      expect(seen).toEqual(["f:p.png:binary"]);
+    });
+
+    // A binary chunk holds 192 KiB raw, so MAX_FILE_BYTES of raw needs more
+    // children than a note does.
+    it("caps the children of a binary at MAX_FILE_BYTES of raw bytes", async () => {
+      const pouch = createMemoryPouch();
+      const db = new LocalDatabase(pouch);
+      const base = { type: "binary", format: 2, mtime: 1, ctime: 1 };
+      const id = "h:" + "a".repeat(64);
+      const cap = Math.ceil(MAX_FILE_BYTES / BINARY_CHUNK_RAW_BYTES);
+      await pouch.put({ ...base, _id: "f:atcap.bin", path: "atcap.bin", size: MAX_FILE_BYTES, children: Array(cap).fill(id) });
+      await pouch.put({ ...base, _id: "f:many.bin", path: "many.bin", size: 1, children: Array(cap + 1).fill(id) });
+      await pouch.put({ ...base, _id: "f:huge.bin", path: "huge.bin", size: MAX_FILE_BYTES + 1, children: [id] });
+      await pouch.put({ ...base, _id: "f:bad.bin", path: "bad.bin", type: "image", size: 1, children: [id] });
+      expect((await db.allFiles()).map((d) => d._id)).toEqual(["f:atcap.bin"]);
     });
   });
 

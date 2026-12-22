@@ -1,7 +1,8 @@
 // src/db/LocalDatabase.ts
 import type PouchDB from "pouchdb-core";
-import { decodeFileId, encodeFileId, FILE_ID_PREFIX, FileDoc, makeNoteTombstone } from "../model/FileDoc";
+import { decodeFileId, encodeFileId, FILE_ID_PREFIX, FileDoc, makeTombstone } from "../model/FileDoc";
 import {
+  BINARY_CHUNK_RAW_BYTES,
   ChunkDoc,
   CHUNK_BYTES,
   chunkFileDoc,
@@ -11,28 +12,33 @@ import {
   verifyChunk,
 } from "../model/ChunkDoc";
 import { Sha256Hex, sha256Hex } from "../model/sha256";
+import { base64DecodedLength, decodeBase64Into } from "../model/base64";
 
 // Bounded so a genuinely stuck document surfaces its error instead of spinning.
 const PUT_CONFLICT_RETRIES = 5;
 
-// The joined data of a file's chunks, the chunk ids that are not usable yet, or
-// the reason the doc is refused for good (its sizes are wrong).
-export type ChildrenRead =
-  | { ok: true; data: string }
+// The joined data of a file's chunks (text for a note, bytes for a binary), the
+// chunk ids that are not usable yet, or the reason the doc is refused for good
+// (its sizes or its data are wrong).
+export type ChildrenRead<T = string> =
+  | { ok: true; data: T }
   | { ok: false; missing: string[] }
   | { ok: false; refused: string };
 
-const MAX_CHILDREN = Math.ceil(MAX_FILE_BYTES / CHUNK_BYTES);
+// A binary chunk holds fewer file bytes than a note chunk, so it gets more
+// children for the same MAX_FILE_BYTES.
+const MAX_NOTE_CHILDREN = Math.ceil(MAX_FILE_BYTES / CHUNK_BYTES);
+const MAX_BINARY_CHILDREN = Math.ceil(MAX_FILE_BYTES / BINARY_CHUNK_RAW_BYTES);
 
 // Exactly one of content (a string) and children (chunk ids). The sizes are
 // bounded here, so an untrusted doc cannot name a file over MAX_FILE_BYTES.
-function hasOneBody(d: { content?: unknown; children?: unknown; size?: unknown }): boolean {
+function hasOneBody(d: { type?: unknown; content?: unknown; children?: unknown; size?: unknown }): boolean {
   if ((d.content === undefined) === (d.children === undefined)) return false;
   if (typeof d.size === "number" && d.size > MAX_FILE_BYTES) return false;
   if (d.content !== undefined) return typeof d.content === "string";
   return (
     Array.isArray(d.children) &&
-    d.children.length <= MAX_CHILDREN &&
+    d.children.length <= (d.type === "binary" ? MAX_BINARY_CHILDREN : MAX_NOTE_CHILDREN) &&
     typeof d.size === "number" &&
     Number.isInteger(d.size) &&
     d.size >= 0 &&
@@ -48,7 +54,7 @@ function isFileDoc(doc: unknown): doc is FileDoc {
   return (
     typeof d._id === "string" &&
     decodeFileId(d._id) !== null &&
-    d.type === "note" &&
+    (d.type === "note" || d.type === "binary") &&
     d.format === 2 &&
     hasOneBody(d)
   );
@@ -64,6 +70,16 @@ function prefixRange(prefix: string): { startkey: string; endkey: string; inclus
     endkey: prefix.slice(0, -1) + String.fromCharCode(last + 1),
     inclusive_end: false,
   };
+}
+
+function refuseSize(): { ok: false; refused: string } {
+  console.warn(`VadeVault: refused a chunked file: chunk bytes do not match its size`);
+  return { ok: false, refused: "size mismatch" };
+}
+
+function refuseBase64(): { ok: false; refused: string } {
+  console.warn(`VadeVault: refused a chunked binary: a chunk is not base64`);
+  return { ok: false, refused: "bad base64" };
 }
 
 export class LocalDatabase {
@@ -147,11 +163,46 @@ export class LocalDatabase {
     }
   }
 
-  // Reads and checks each chunk. A chunk that is absent, malformed, too large
-  // or fails its hash counts as missing. Never returns part of a file. The
-  // verified bytes of all ids, repeats included, must equal size and stay
-  // within MAX_FILE_BYTES, or the read is refused before the join.
+  // The text of a chunked note. Never returns part of a file. The UTF-8 bytes
+  // of all ids, repeats included, must equal size and stay within
+  // MAX_FILE_BYTES, or the read is refused before the join.
   async readChildren(ids: string[], size: number): Promise<ChildrenRead> {
+    const chunks = await this.verifiedChunks(ids);
+    if (!chunks.ok) return chunks;
+    let total = 0;
+    for (const id of ids) total += utf8ByteLength(chunks.data.get(id) ?? "");
+    if (total !== size || total > MAX_FILE_BYTES) return refuseSize();
+    return { ok: true, data: ids.map((id) => chunks.data.get(id)).join("") };
+  }
+
+  // The bytes of a chunked binary. size is the raw file size. The decoded
+  // length of each chunk comes from its base64 length and padding, so a wrong
+  // size is refused before any decode. Each chunk decodes alone into place.
+  async readBinaryChildren(ids: string[], size: number): Promise<ChildrenRead<Uint8Array>> {
+    const chunks = await this.verifiedChunks(ids);
+    if (!chunks.ok) return chunks;
+    let total = 0;
+    for (const id of ids) {
+      const n = base64DecodedLength(chunks.data.get(id) ?? "");
+      if (n === null) return refuseBase64();
+      total += n;
+    }
+    if (total !== size || total > MAX_FILE_BYTES) return refuseSize();
+    const out = new Uint8Array(size);
+    let offset = 0;
+    for (const id of ids) {
+      const n = decodeBase64Into(chunks.data.get(id) ?? "", out, offset);
+      if (n === null) return refuseBase64();
+      offset += n;
+    }
+    return { ok: true, data: out };
+  }
+
+  // Reads and checks each chunk. A chunk that is absent, malformed, too large
+  // or fails its hash counts as missing.
+  private async verifiedChunks(
+    ids: string[]
+  ): Promise<{ ok: true; data: Map<string, string> } | { ok: false; missing: string[] }> {
     const keys = [...new Set(ids.filter(isChunkId))];
     const docs = new Map<string, unknown>();
     if (keys.length > 0) {
@@ -166,13 +217,7 @@ export class LocalDatabase {
     }
     const missing = [...new Set(ids.filter((id) => !data.has(id)))];
     if (missing.length > 0) return { ok: false, missing };
-    let total = 0;
-    for (const id of ids) total += utf8ByteLength(data.get(id) ?? "");
-    if (total !== size || total > MAX_FILE_BYTES) {
-      console.warn(`VadeVault: refused a chunked file: chunk bytes do not match its size`);
-      return { ok: false, refused: "size mismatch" };
-    }
-    return { ok: true, data: ids.map((id) => data.get(id)).join("") };
+    return { ok: true, data };
   }
 
   async getFile(id: string): Promise<FileDoc | null> {
@@ -199,7 +244,7 @@ export class LocalDatabase {
         if (!existing || existing.deleted) return;
         try {
           await this.db.put(
-            makeNoteTombstone(existing, Date.now()) as PouchDB.Core.PutDocument<FileDoc>
+            makeTombstone(existing, Date.now()) as PouchDB.Core.PutDocument<FileDoc>
           );
           return;
         } catch (e) {

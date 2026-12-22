@@ -1,26 +1,60 @@
 // tests/settings.test.ts
 import { describe, it, expect } from "vitest";
-import { DEFAULT_SETTINGS, remoteUrlFor, settingsError, isInsecureRemote, toPersisted } from "../src/settings";
+import {
+  DEFAULT_SETTINGS,
+  maxFileBytes,
+  remoteUrlFor,
+  settingsError,
+  isInsecureRemote,
+  toPersisted,
+} from "../src/settings";
+import { MAX_FILE_BYTES } from "../src/model/ChunkDoc";
 
 const TOKEN = "vvt_ocred123_sEcret-_Value9";
 const base = { vaultLocation: "https://vadevault.example.com/v/ovault123", accessToken: TOKEN };
 
 describe("settings", () => {
   it("has empty defaults", () => {
-    expect(DEFAULT_SETTINGS).toEqual({ vaultLocation: "", accessTokenSecretId: "vadevault-access-token", accessToken: "" });
+    expect(DEFAULT_SETTINGS).toEqual({
+      vaultLocation: "",
+      accessTokenSecretId: "vadevault-access-token",
+      maxFileMB: 50,
+      accessToken: "",
+    });
+  });
+});
+
+describe("maxFileBytes", () => {
+  const MB = 1024 * 1024;
+
+  it("converts the setting from MB to bytes", () => {
+    expect(maxFileBytes({ maxFileMB: 50 })).toBe(50 * MB);
+    expect(maxFileBytes({ maxFileMB: 0.5 })).toBe(MB / 2);
+  });
+
+  it("is never above MAX_FILE_BYTES", () => {
+    expect(maxFileBytes({ maxFileMB: 64 })).toBe(MAX_FILE_BYTES);
+    expect(maxFileBytes({ maxFileMB: 1000 })).toBe(MAX_FILE_BYTES);
+  });
+
+  it("uses the default for a value that is not a positive number", () => {
+    for (const bad of [0, -1, NaN, Infinity, "10" as unknown as number]) {
+      expect(maxFileBytes({ maxFileMB: bad })).toBe(50 * MB);
+    }
   });
 });
 
 describe("toPersisted", () => {
   it("keeps the persisted fields only", () => {
-    expect(toPersisted({ ...base, accessTokenSecretId: "my-token" })).toEqual({
+    expect(toPersisted({ ...base, accessTokenSecretId: "my-token", maxFileMB: 20 })).toEqual({
       vaultLocation: base.vaultLocation,
       accessTokenSecretId: "my-token",
+      maxFileMB: 20,
     });
   });
 
   it("never puts the token in the saved data, at any depth", () => {
-    const settings = { ...base, accessTokenSecretId: "my-token", extra: { nested: TOKEN } };
+    const settings = { ...base, accessTokenSecretId: "my-token", maxFileMB: 50, extra: { nested: TOKEN } };
     expect(JSON.stringify(toPersisted(settings))).not.toContain(TOKEN);
   });
 });
