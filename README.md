@@ -35,8 +35,16 @@ By hand:
 3. Press **Test connection**, then **Restart sync**.
 
 There are two ways to connect. This is way A: copy the two values and paste them.
-Way B is not available yet. It will use a QR code or an "Open in Obsidian" link.
-The link will carry a single-use setup code, never the token.
+
+Way B uses a setup link:
+
+1. On the VadeVault server, open the vault and scan the QR code, or choose
+   **Open in Obsidian**. The link is `obsidian://vadevault-setup?...`.
+2. Obsidian shows the server host. Check that you trust it, then choose **Connect**.
+   If the vault already has a connection, the dialog warns that it will replace it.
+3. The plugin trades the single-use setup code with the server for the vault
+   location and the access token, and saves them. The link never carries the token.
+4. Reload Obsidian to start sync with the new vault location.
 
 If you change the vault location, reload Obsidian. Plain `http` works, but the
 plugin warns when a remote host uses it.

@@ -80,7 +80,7 @@ ways give the plugin the same two values, and sync is the same after that.
 2. In Obsidian, the user opens Settings › VadeVault and pastes the two values.
 3. The user clicks Test connection.
 
-**Way B: QR code or "Open in Obsidian" link (pending, plugin issue #13).**
+**Way B: QR code or "Open in Obsidian" link (shipped, plugin issue #13).**
 
 The server shows a QR code and an "Open in Obsidian" link. Both hold this URI:
 

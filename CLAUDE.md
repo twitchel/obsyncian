@@ -5,6 +5,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Repository state
 
 v0.1 (notes) is implemented: all 14 tasks of the plan below are built and green.
+v0.2 added the setup link (Way B).
 v0.3 adds the format 2 docs, chunks and binary files of
 `docs/superpowers/specs/2026-12-22-v2-data-model.md`.
 
@@ -96,7 +97,7 @@ only, and `loadSettings()` moves an old `data.json` token across (`migrateToken`
 This sets `minAppVersion` to 1.11.4.
 
 **Two ways to connect.** Way A (shipped): paste the location and the token into
-Settings › VadeVault. Way B (pending, #13): a QR code or "Open in Obsidian" link,
+Settings › VadeVault. Way B (shipped, #13): a QR code or "Open in Obsidian" link,
 `obsidian://vadevault-setup?v=1&location=<url-encoded location>&code=<setup code>`.
 The link carries a single-use setup code, never the token. The URI is a contract
 with the server repo: change both repos together. See the spec.
