@@ -3,7 +3,7 @@ export type FileType = "note";
 
 // Key order matters: the rev hash is the MD5 of the doc JSON, so writers build
 // docs in this order and equal docs get equal revisions.
-export interface FileDoc {
+interface FileDocBase {
   _id: string; // FILE_ID_PREFIX + path
   _rev?: string;
   type: FileType;
@@ -13,8 +13,20 @@ export interface FileDoc {
   ctime: number;
   size: number; // UTF-8 bytes
   deleted?: true;
-  content: string;
 }
+
+export interface InlineFileDoc extends FileDocBase {
+  content: string;
+  children?: never;
+}
+
+export interface ChunkedFileDoc extends FileDocBase {
+  children: string[]; // chunk ids in file order; the file is their joined data
+  content?: never;
+}
+
+// Exactly one of content and children.
+export type FileDoc = InlineFileDoc | ChunkedFileDoc;
 
 export const FILE_ID_PREFIX = "f:";
 
@@ -39,7 +51,7 @@ export function makeNoteDoc(
   path: string,
   content: string,
   stat: { mtime: number; ctime: number }
-): FileDoc {
+): InlineFileDoc {
   return {
     _id: encodeFileId(path),
     type: "note",
@@ -52,7 +64,7 @@ export function makeNoteDoc(
   };
 }
 
-export function makeNoteTombstone(doc: FileDoc, mtime: number): FileDoc {
+export function makeNoteTombstone(doc: FileDoc, mtime: number): InlineFileDoc {
   return {
     _id: doc._id,
     _rev: doc._rev,

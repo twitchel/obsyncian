@@ -8,6 +8,11 @@ import { ChangeSuppressor } from "../../src/vault/ChangeSuppressor";
 import { createMemoryPouch } from "../helpers/pouch";
 import { FakeVaultAdapter } from "../helpers/FakeVaultAdapter";
 import { makeNoteDoc } from "../../src/model/FileDoc";
+import { CHUNK_BYTES, chunkFileDoc } from "../../src/model/ChunkDoc";
+import { sha256Js } from "../../src/model/sha256";
+
+// Three chunks: two full ones, then "tail".
+const LARGE = "a".repeat(CHUNK_BYTES) + "b".repeat(CHUNK_BYTES) + "tail";
 
 function setup() {
   const pouch = createMemoryPouch();
@@ -15,7 +20,7 @@ function setup() {
   const adapter = new FakeVaultAdapter();
   const suppressor = new ChangeSuppressor();
   const watcher = new VaultWatcher(db, adapter, suppressor);
-  const writer = new VaultWriter(adapter, suppressor);
+  const writer = new VaultWriter(adapter, suppressor, db);
   const reconciler = new Reconciler(db, adapter, watcher, writer);
   return { pouch, db, adapter, watcher, writer, reconciler };
 }
@@ -106,6 +111,46 @@ describe("Reconciler", () => {
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("decoy.md"));
     expect(apply).not.toHaveBeenCalled();
     warn.mockRestore();
+  });
+
+  describe("chunked notes", () => {
+    it("pushes a large vault note as chunks", async () => {
+      const { db, adapter, reconciler } = setup();
+      adapter.now = 10;
+      await adapter.write("big.md", LARGE);
+      await reconciler.run();
+      const doc = await db.getFile("f:big.md");
+      expect(doc?.children).toHaveLength(3);
+      expect(await db.readChildren(doc?.children ?? [], doc?.size ?? 0)).toEqual({ ok: true, data: LARGE });
+    });
+
+    it("writes a DB-only chunked note into the vault", async () => {
+      const { db, adapter, reconciler } = setup();
+      await db.putFile(makeNoteDoc("big.md", LARGE, { mtime: 5, ctime: 5 }));
+      await reconciler.run();
+      expect(await adapter.read("big.md")).toBe(LARGE);
+    });
+
+    // No pending state survives a restart: each start tries all file docs again.
+    it("leaves the vault file while a chunk is missing, and writes it on a later start", async () => {
+      const { pouch, adapter, reconciler, watcher } = setup();
+      adapter.now = 1;
+      await adapter.write("big.md", "old");
+      const { file, chunks } = await chunkFileDoc(makeNoteDoc("big.md", LARGE, { mtime: 100, ctime: 1 }), sha256Js);
+      await pouch.put(file);
+      for (const c of chunks.slice(0, -1)) await pouch.put(c);
+
+      await reconciler.run();
+      expect(await adapter.read("big.md")).toBe("old");
+
+      await pouch.put(chunks[chunks.length - 1]);
+      // A new start: a new writer and Reconciler over the same DB and vault.
+      const db = new LocalDatabase(pouch);
+      const suppressor = new ChangeSuppressor();
+      const writer = new VaultWriter(adapter, suppressor, db);
+      await new Reconciler(db, adapter, watcher, writer).run();
+      expect(await adapter.read("big.md")).toBe(LARGE);
+    });
   });
 
   it("ignores v1 docs and docs with an unknown prefix", async () => {

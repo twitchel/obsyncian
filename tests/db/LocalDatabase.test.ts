@@ -1,8 +1,18 @@
 // tests/db/LocalDatabase.test.ts
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { LocalDatabase } from "../../src/db/LocalDatabase";
 import { makeNoteDoc } from "../../src/model/FileDoc";
+import { CHUNK_BYTES, INLINE_MAX_BYTES, MAX_FILE_BYTES, makeChunkDoc } from "../../src/model/ChunkDoc";
+import { sha256Js } from "../../src/model/sha256";
 import { createMemoryPouch } from "../helpers/pouch";
+
+// Three chunks: two full ones, then "tail".
+const LARGE = "a".repeat(CHUNK_BYTES) + "b".repeat(CHUNK_BYTES) + "tail";
+
+async function chunkIds(pouch: PouchDB.Database): Promise<string[]> {
+  const res = await pouch.allDocs({ startkey: "h:", endkey: "h;" });
+  return res.rows.map((r) => r.id);
+}
 
 describe("LocalDatabase", () => {
   it("puts and gets a note doc", async () => {
@@ -211,5 +221,212 @@ describe("LocalDatabase", () => {
     await db.deleteFile("f:a.md");
     const got = await db.getFile("f:a.md");
     expect(got).toMatchObject({ format: 2, path: "a.md", deleted: true, content: "", size: 0 });
+  });
+
+  describe("chunked files", () => {
+    it("keeps a note of 256 KiB or less inline and writes no chunks", async () => {
+      const pouch = createMemoryPouch();
+      const db = new LocalDatabase(pouch);
+      await db.putFile(makeNoteDoc("a.md", "a".repeat(INLINE_MAX_BYTES), { mtime: 1, ctime: 1 }));
+      expect((await db.getFile("f:a.md"))?.content).toHaveLength(INLINE_MAX_BYTES);
+      expect(await chunkIds(pouch)).toEqual([]);
+    });
+
+    it("stores a larger note as chunks plus a file doc with children", async () => {
+      const pouch = createMemoryPouch();
+      const db = new LocalDatabase(pouch);
+      const stored = await db.putFile(makeNoteDoc("big.md", LARGE, { mtime: 1, ctime: 1 }));
+      const got = await db.getFile("f:big.md");
+      expect(got?.content).toBeUndefined();
+      expect(got?.children).toHaveLength(3);
+      expect(stored.children).toEqual(got?.children);
+      expect((await chunkIds(pouch)).sort()).toEqual([...(got?.children ?? [])].sort());
+      expect(await db.readChildren(got?.children ?? [], got?.size ?? 0)).toEqual({ ok: true, data: LARGE });
+    });
+
+    // Chunks get lower sequence numbers, so replication pushes them first.
+    it("writes the chunks before the file doc", async () => {
+      const pouch = createMemoryPouch();
+      const db = new LocalDatabase(pouch);
+      await db.putFile(makeNoteDoc("big.md", LARGE, { mtime: 1, ctime: 1 }));
+      const changes = await pouch.changes({ since: 0 });
+      const ids = changes.results.map((r) => r.id);
+      expect(ids).toHaveLength(4);
+      expect(ids[ids.length - 1]).toBe("f:big.md");
+      expect(ids.slice(0, -1).every((id) => id.startsWith("h:"))).toBe(true);
+    });
+
+    it("stores the same content in two files as one set of chunks", async () => {
+      const pouch = createMemoryPouch();
+      const db = new LocalDatabase(pouch);
+      await db.putFile(makeNoteDoc("one.md", LARGE, { mtime: 1, ctime: 1 }));
+      await db.putFile(makeNoteDoc("two.md", LARGE, { mtime: 1, ctime: 1 }));
+      expect(await chunkIds(pouch)).toHaveLength(3);
+      expect((await db.getFile("f:one.md"))?.children).toEqual((await db.getFile("f:two.md"))?.children);
+    });
+
+    it("skips chunk ids that exist", async () => {
+      const pouch = createMemoryPouch();
+      const db = new LocalDatabase(pouch);
+      await db.putFile(makeNoteDoc("one.md", LARGE, { mtime: 1, ctime: 1 }));
+      const bulk = vi.spyOn(pouch, "bulkDocs");
+      await db.putFile(makeNoteDoc("two.md", LARGE + "!", { mtime: 1, ctime: 1 }));
+      // Only the changed last chunk is new. put() calls bulkDocs({docs}) too, so
+      // count only the array calls of the chunk write.
+      const written = bulk.mock.calls
+        .filter(([docs]) => Array.isArray(docs))
+        .flatMap(([docs]) => (docs as Array<{ _id: string }>).map((d) => d._id));
+      expect(written).toHaveLength(1);
+      expect(written[0].startsWith("h:")).toBe(true);
+    });
+
+    it("does not put the file doc when a chunk write fails", async () => {
+      const pouch = createMemoryPouch();
+      const db = new LocalDatabase(pouch);
+      // Fail the chunk write (array form) only; put() also goes through bulkDocs.
+      const real = pouch.bulkDocs.bind(pouch);
+      vi.spyOn(pouch, "bulkDocs").mockImplementation(((docs: unknown, ...rest: unknown[]) =>
+        Array.isArray(docs)
+          ? Promise.resolve([{ error: true, status: 500, name: "boom", message: "boom", id: "h:x" }])
+          : (real as (...a: unknown[]) => unknown)(docs, ...rest)) as never);
+      await expect(db.putFile(makeNoteDoc("big.md", LARGE, { mtime: 1, ctime: 1 }))).rejects.toThrow();
+      expect(await db.getFile("f:big.md")).toBeNull();
+    });
+
+    it("hashes with the injected function", async () => {
+      const hash = vi.fn(sha256Js);
+      const db = new LocalDatabase(createMemoryPouch(), hash);
+      await db.putFile(makeNoteDoc("big.md", LARGE, { mtime: 1, ctime: 1 }));
+      expect(hash).toHaveBeenCalled();
+    });
+
+    it("deleteFile writes an inline tombstone for a chunked file", async () => {
+      const db = new LocalDatabase(createMemoryPouch());
+      await db.putFile(makeNoteDoc("big.md", LARGE, { mtime: 1, ctime: 1 }));
+      await db.deleteFile("f:big.md");
+      const got = await db.getFile("f:big.md");
+      expect(got).toMatchObject({ deleted: true, content: "", size: 0 });
+      expect(got?.children).toBeUndefined();
+    });
+  });
+
+  describe("readChildren", () => {
+    it("reports the missing chunk ids, in order, without a partial result", async () => {
+      const pouch = createMemoryPouch();
+      const db = new LocalDatabase(pouch);
+      const a = await makeChunkDoc("one", sha256Js);
+      const b = await makeChunkDoc("two", sha256Js);
+      const c = await makeChunkDoc("three", sha256Js);
+      await pouch.put(b);
+      expect(await db.readChildren([a._id, b._id, c._id], 11)).toEqual({ ok: false, missing: [a._id, c._id] });
+    });
+
+    it("refuses a chunk with a bad hash, treats it as missing and logs the id", async () => {
+      const pouch = createMemoryPouch();
+      const db = new LocalDatabase(pouch);
+      const good = await makeChunkDoc("one", sha256Js);
+      await pouch.put({ ...good, data: "tampered" });
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      expect(await db.readChildren([good._id], 3)).toEqual({ ok: false, missing: [good._id] });
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining(good._id));
+      warn.mockRestore();
+    });
+
+    it("refuses a chunk over 1 MiB", async () => {
+      const pouch = createMemoryPouch();
+      const db = new LocalDatabase(pouch);
+      const big = await makeChunkDoc("a".repeat(1024 * 1024 + 1), sha256Js);
+      await pouch.put(big);
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      expect(await db.readChildren([big._id], 1024 * 1024 + 1)).toEqual({ ok: false, missing: [big._id] });
+      warn.mockRestore();
+    });
+
+    it("treats a malformed id as missing without a lookup", async () => {
+      const db = new LocalDatabase(createMemoryPouch());
+      expect(await db.readChildren(["f:a.md"], 1)).toEqual({ ok: false, missing: ["f:a.md"] });
+    });
+
+    it("refuses when the summed bytes, repeats included, differ from size", async () => {
+      const pouch = createMemoryPouch();
+      const db = new LocalDatabase(pouch);
+      const a = await makeChunkDoc("abcd", sha256Js);
+      await pouch.put(a);
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      expect(await db.readChildren([a._id, a._id], 4)).toMatchObject({ ok: false, refused: expect.any(String) });
+      expect(warn).toHaveBeenCalled();
+      expect(warn.mock.calls.flat().join(" ")).not.toContain("abcd");
+      warn.mockRestore();
+    });
+
+    it("accepts a doc that repeats one chunk id when size matches", async () => {
+      const pouch = createMemoryPouch();
+      const db = new LocalDatabase(pouch);
+      const a = await makeChunkDoc("abcd", sha256Js);
+      await pouch.put(a);
+      expect(await db.readChildren([a._id, a._id, a._id], 12)).toEqual({ ok: true, data: "abcdabcdabcd" });
+    });
+
+    it("refuses a total over MAX_FILE_BYTES without a join", async () => {
+      const pouch = createMemoryPouch();
+      const db = new LocalDatabase(pouch);
+      const a = await makeChunkDoc("a".repeat(1024 * 1024), sha256Js);
+      await pouch.put(a);
+      const n = MAX_FILE_BYTES / (1024 * 1024) + 1;
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      const res = await db.readChildren(Array(n).fill(a._id), n * 1024 * 1024);
+      expect(res).toMatchObject({ ok: false, refused: expect.any(String) });
+      warn.mockRestore();
+    });
+
+    it("joins zero children to an empty file", async () => {
+      const db = new LocalDatabase(createMemoryPouch());
+      expect(await db.readChildren([], 0)).toEqual({ ok: true, data: "" });
+    });
+  });
+
+  // A file doc has exactly one of content and children.
+  it("hides a file doc with both content and children, with neither, or with bad children", async () => {
+    const pouch = createMemoryPouch();
+    const db = new LocalDatabase(pouch);
+    const base = { type: "note", format: 2, mtime: 1, ctime: 1, size: 1 };
+    const id = "h:" + "a".repeat(64);
+    await pouch.put({ ...base, _id: "f:both.md", path: "both.md", content: "x", children: [id] });
+    await pouch.put({ ...base, _id: "f:neither.md", path: "neither.md" });
+    await pouch.put({ ...base, _id: "f:bad.md", path: "bad.md", children: ["nope"] });
+    await pouch.put({ ...base, _id: "f:str.md", path: "str.md", children: id });
+    await pouch.put({ ...base, _id: "f:ok.md", path: "ok.md", children: [id] });
+    expect((await db.allFiles()).map((d) => d._id)).toEqual(["f:ok.md"]);
+  });
+
+  it("hides a chunked doc with too many children or a size over the cap", async () => {
+    const pouch = createMemoryPouch();
+    const db = new LocalDatabase(pouch);
+    const base = { type: "note", format: 2, mtime: 1, ctime: 1 };
+    const id = "h:" + "a".repeat(64);
+    const cap = Math.ceil(MAX_FILE_BYTES / CHUNK_BYTES);
+    await pouch.put({ ...base, _id: "f:many.md", path: "many.md", size: 1, children: Array(cap + 1).fill(id) });
+    await pouch.put({ ...base, _id: "f:huge.md", path: "huge.md", size: MAX_FILE_BYTES + 1, children: [id] });
+    await pouch.put({ ...base, _id: "f:inl.md", path: "inl.md", size: MAX_FILE_BYTES + 1, content: "x" });
+    await pouch.put({ ...base, _id: "f:neg.md", path: "neg.md", size: -1, children: [id] });
+    await pouch.put({ ...base, _id: "f:frac.md", path: "frac.md", size: 1.5, children: [id] });
+    await pouch.put({ ...base, _id: "f:atcap.md", path: "atcap.md", size: MAX_FILE_BYTES, children: Array(cap).fill(id) });
+    expect((await db.allFiles()).map((d) => d._id)).toEqual(["f:atcap.md"]);
+  });
+
+  it("onChange passes chunk arrivals to the second callback only", async () => {
+    const pouch = createMemoryPouch();
+    const db = new LocalDatabase(pouch);
+    const files: string[] = [];
+    const chunks: string[] = [];
+    const unsub = db.onChange((d) => files.push(d._id), (id) => chunks.push(id));
+    const chunk = await makeChunkDoc("piece", sha256Js);
+    await pouch.put(chunk);
+    await pouch.put({ _id: "h:not-a-hash", type: "chunk", data: "x" });
+    await db.putFile(makeNoteDoc("a.md", "hi", { mtime: 1, ctime: 1 }));
+    await new Promise((r) => setTimeout(r, 100));
+    unsub();
+    expect(files).toEqual(["f:a.md"]);
+    expect(chunks).toEqual([chunk._id]);
   });
 });

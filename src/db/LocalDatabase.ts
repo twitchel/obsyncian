@@ -1,16 +1,57 @@
 // src/db/LocalDatabase.ts
 import type PouchDB from "pouchdb-core";
 import { decodeFileId, encodeFileId, FILE_ID_PREFIX, FileDoc, makeNoteTombstone } from "../model/FileDoc";
+import {
+  ChunkDoc,
+  CHUNK_BYTES,
+  chunkFileDoc,
+  isChunkId,
+  MAX_FILE_BYTES,
+  utf8ByteLength,
+  verifyChunk,
+} from "../model/ChunkDoc";
+import { Sha256Hex, sha256Hex } from "../model/sha256";
 
 // Bounded so a genuinely stuck document surfaces its error instead of spinning.
 const PUT_CONFLICT_RETRIES = 5;
+
+// The joined data of a file's chunks, the chunk ids that are not usable yet, or
+// the reason the doc is refused for good (its sizes are wrong).
+export type ChildrenRead =
+  | { ok: true; data: string }
+  | { ok: false; missing: string[] }
+  | { ok: false; refused: string };
+
+const MAX_CHILDREN = Math.ceil(MAX_FILE_BYTES / CHUNK_BYTES);
+
+// Exactly one of content (a string) and children (chunk ids). The sizes are
+// bounded here, so an untrusted doc cannot name a file over MAX_FILE_BYTES.
+function hasOneBody(d: { content?: unknown; children?: unknown; size?: unknown }): boolean {
+  if ((d.content === undefined) === (d.children === undefined)) return false;
+  if (typeof d.size === "number" && d.size > MAX_FILE_BYTES) return false;
+  if (d.content !== undefined) return typeof d.content === "string";
+  return (
+    Array.isArray(d.children) &&
+    d.children.length <= MAX_CHILDREN &&
+    typeof d.size === "number" &&
+    Number.isInteger(d.size) &&
+    d.size >= 0 &&
+    d.children.every(isChunkId)
+  );
+}
 
 // A format 2 reader sees only file ids with a known format. This hides the v1
 // docs (bare path ids) and makes a new id prefix an additive change.
 function isFileDoc(doc: unknown): doc is FileDoc {
   if (typeof doc !== "object" || doc === null) return false;
   const d = doc as Partial<FileDoc>;
-  return typeof d._id === "string" && decodeFileId(d._id) !== null && d.type === "note" && d.format === 2;
+  return (
+    typeof d._id === "string" &&
+    decodeFileId(d._id) !== null &&
+    d.type === "note" &&
+    d.format === 2 &&
+    hasOneBody(d)
+  );
 }
 
 // The ids that start with `prefix`, as an allDocs range. The end key is the
@@ -33,7 +74,10 @@ export class LocalDatabase {
   // writers outside this instance (replication).
   private queues = new Map<string, Promise<void>>();
 
-  constructor(private db: PouchDB.Database) {}
+  constructor(
+    private db: PouchDB.Database,
+    private sha256: Sha256Hex = sha256Hex
+  ) {}
 
   private serialize<T>(id: string, op: () => Promise<T>): Promise<T> {
     const prior = this.queues.get(id) ?? Promise.resolve();
@@ -57,13 +101,19 @@ export class LocalDatabase {
   // attacker-controlled, and gating local writes on it lets one far-future
   // value silently discard every later edit to that note. Which side wins by
   // mtime is the Reconciler's decision, made from the vault's real stat.
+  //
+  // A note over INLINE_MAX_BYTES is stored as chunks. The chunks go first, so
+  // they get lower sequence numbers and replication pushes them no later than
+  // the file doc.
   putFile(doc: FileDoc): Promise<FileDoc> {
     return this.serialize(doc._id, async () => {
+      const { file, chunks } = await chunkFileDoc(doc, this.sha256);
+      await this.putChunks(chunks);
       for (let attempt = 0; ; attempt++) {
         // The raw rev: a doc that getFile hides still holds the id, and a put
         // without its rev fails with 409.
-        const existing = await this.getRaw(doc._id);
-        const toPut: FileDoc = existing ? { ...doc, _rev: existing._rev } : { ...doc };
+        const existing = await this.getRaw(file._id);
+        const toPut: FileDoc = existing ? { ...file, _rev: existing._rev } : { ...file };
         try {
           const res = await this.db.put(toPut as PouchDB.Core.PutDocument<FileDoc>);
           return { ...toPut, _rev: res.rev };
@@ -74,6 +124,55 @@ export class LocalDatabase {
         }
       }
     });
+  }
+
+  // Writes the chunks that are not stored yet. Chunks never change, so an
+  // existing live id needs no write.
+  private async putChunks(chunks: ChunkDoc[]): Promise<void> {
+    if (chunks.length === 0) return;
+    const unique = [...new Map(chunks.map((c) => [c._id, c])).values()];
+    const res = await this.db.allDocs({ keys: unique.map((c) => c._id) });
+    const live = new Set<string>();
+    for (const row of res.rows as Array<{ id?: string; value?: { deleted?: boolean } }>) {
+      if (row.id && row.value && !row.value.deleted) live.add(row.id);
+    }
+    const missing = unique.filter((c) => !live.has(c._id));
+    if (missing.length === 0) return;
+    const results = await this.db.bulkDocs(missing);
+    for (const r of results as Array<{ id?: string; error?: unknown; status?: number; name?: string }>) {
+      // 409: another writer stored this id first. Equal ids hold equal data.
+      if (r.error && r.status !== 409) {
+        throw Object.assign(new Error(`Could not store chunk ${r.id}: ${r.name}`), { status: r.status });
+      }
+    }
+  }
+
+  // Reads and checks each chunk. A chunk that is absent, malformed, too large
+  // or fails its hash counts as missing. Never returns part of a file. The
+  // verified bytes of all ids, repeats included, must equal size and stay
+  // within MAX_FILE_BYTES, or the read is refused before the join.
+  async readChildren(ids: string[], size: number): Promise<ChildrenRead> {
+    const keys = [...new Set(ids.filter(isChunkId))];
+    const docs = new Map<string, unknown>();
+    if (keys.length > 0) {
+      const res = await this.db.allDocs({ keys, include_docs: true });
+      for (const row of res.rows as Array<{ key: string; doc?: unknown }>) docs.set(row.key, row.doc);
+    }
+    const data = new Map<string, string>();
+    for (const id of keys) {
+      const check = await verifyChunk(id, docs.get(id), this.sha256);
+      if (check.ok) data.set(id, check.data);
+      else if (check.reason !== "missing") console.warn(`VadeVault: refused chunk ${id}: ${check.reason}`);
+    }
+    const missing = [...new Set(ids.filter((id) => !data.has(id)))];
+    if (missing.length > 0) return { ok: false, missing };
+    let total = 0;
+    for (const id of ids) total += utf8ByteLength(data.get(id) ?? "");
+    if (total !== size || total > MAX_FILE_BYTES) {
+      console.warn(`VadeVault: refused a chunked file: chunk bytes do not match its size`);
+      return { ok: false, refused: "size mismatch" };
+    }
+    return { ok: true, data: ids.map((id) => data.get(id)).join("") };
   }
 
   async getFile(id: string): Promise<FileDoc | null> {
@@ -130,11 +229,14 @@ export class LocalDatabase {
     return docs;
   }
 
-  onChange(cb: (doc: FileDoc) => void): () => void {
+  // onChunk gets the id of each chunk that arrives, so a file that waits for
+  // it can retry.
+  onChange(cb: (doc: FileDoc) => void, onChunk?: (chunkId: string) => void): () => void {
     const feed = this.db
       .changes<FileDoc>({ since: "now", live: true, include_docs: true })
       .on("change", (change) => {
         if (isFileDoc(change.doc)) cb(change.doc);
+        else if (onChunk && isChunkId(change.id) && !change.deleted) onChunk(change.id);
       });
     this.feeds.add(feed);
     return () => {

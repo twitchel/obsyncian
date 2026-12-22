@@ -87,6 +87,21 @@ describe("Replicator", () => {
     rep.stop();
   });
 
+  // 50 docs of at most 256 KiB keep one push under 12.5 MiB, and at most
+  // 4 batches (50 MiB) wait in memory.
+  it("syncs live with retry, batches of 50 and at most 4 batches", async () => {
+    let options: unknown;
+    const handle = { on: () => handle, cancel: () => undefined };
+    const local = {
+      sync: (_remote: unknown, opts: unknown) => {
+        options = opts;
+        return handle;
+      },
+    } as unknown as PouchDB.Database;
+    await new Replicator(local, createMemoryPouch()).start();
+    expect(options).toEqual({ live: true, retry: true, batch_size: 50, batches_limit: 4 });
+  });
+
   it("emits status transitions", async () => {
     const statuses: string[] = [];
     const rep = new Replicator(createMemoryPouch(), createMemoryPouch());
