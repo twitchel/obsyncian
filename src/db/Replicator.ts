@@ -1,5 +1,6 @@
 // src/db/Replicator.ts
 import type PouchDB from "pouchdb-core";
+import { META_DOC_ID, evaluateGate } from "../sync/formatGate";
 
 export type SyncStatus = "idle" | "connecting" | "active" | "paused" | "error" | "fatal";
 
@@ -33,8 +34,21 @@ function isFatal(e: unknown): boolean {
   return status === 401 || status === 403 || status === 404;
 }
 
+// Wait before the next read of the meta doc after a transient error.
+const GATE_RETRY_MS = 30_000;
+
+// A 404 on the meta doc GET means "no such doc" only when the body says so.
+// Any other 404 means the vault itself is missing, which stays fatal.
+function isMissingDoc(e: unknown): boolean {
+  const { status, reason } = (e ?? {}) as { status?: number; reason?: string };
+  return status === 404 && (reason === "missing" || reason === "deleted");
+}
+
 export class Replicator {
   private handler: PouchDB.Replication.Sync<object> | null = null;
+  private starting = false;
+  private run = 0;
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private statusHandlers = new Set<(s: SyncStatus, detail?: string) => void>();
 
   constructor(private local: PouchDB.Database, private remote: PouchDB.Database) {}
@@ -48,17 +62,67 @@ export class Replicator {
     for (const h of this.statusHandlers) h(s, detail);
   }
 
-  start(): void {
-    if (this.handler) return;
+  // Reads the meta doc first: sync starts only if the format gate passes.
+  async start(): Promise<void> {
+    if (this.handler || this.starting) return;
+    this.starting = true;
+    const run = ++this.run;
     this.emit("connecting");
+    let meta: unknown;
+    try {
+      meta = await this.readMeta();
+    } catch (err) {
+      if (run !== this.run) return;
+      this.starting = false;
+      this.fail(err);
+      // Fatal errors stay stopped; others read the meta doc again later.
+      if (!isFatal(err)) {
+        this.retryTimer = setTimeout(() => {
+          this.retryTimer = null;
+          void this.start();
+        }, GATE_RETRY_MS);
+      }
+      return;
+    }
+    if (run !== this.run) return;
+    this.starting = false;
+    const gate = evaluateGate(meta);
+    if (!gate.ok) {
+      this.emit("fatal", gate.message);
+      return;
+    }
     this.handler = this.local
       .sync(this.remote, { live: true, retry: true })
+      .on("change", (info: unknown) => this.checkFeed(info))
       .on("active", () => this.emit("active"))
       .on("paused", (err?: unknown) =>
         err ? this.fail(err) : this.emit("paused")
       )
       .on("denied", (err: unknown) => this.emit("error", describeConnectionError(err)))
       .on("error", (err: unknown) => this.fail(err));
+  }
+
+  // The meta doc, or null when the remote has none (format 1).
+  private async readMeta(): Promise<unknown> {
+    try {
+      return await this.remote.get(META_DOC_ID);
+    } catch (e) {
+      if (isMissingDoc(e)) return null;
+      throw e;
+    }
+  }
+
+  // A pulled meta doc that fails the gate stops the running sync at once.
+  private checkFeed(info: unknown): void {
+    const docs = (info as { direction?: string; change?: { docs?: Array<Record<string, unknown>> } })
+      ?.change?.docs;
+    const meta = docs?.find((d) => d._id === META_DOC_ID);
+    if (!meta) return;
+    const gate = evaluateGate(meta._deleted ? null : meta);
+    if (gate.ok) return;
+    this.handler?.cancel();
+    this.handler = null;
+    this.emit("fatal", gate.message);
   }
 
   // Fatal errors cancel the sync; others stay in PouchDB's retry with backoff.
@@ -74,6 +138,11 @@ export class Replicator {
   }
 
   stop(): void {
+    // A new run id drops a meta read that is still in flight.
+    this.run++;
+    this.starting = false;
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.retryTimer = null;
     this.handler?.cancel();
     this.handler = null;
     this.emit("idle");
