@@ -26,6 +26,8 @@ describe("integration: replication through CouchDB", () => {
     remote = createHttpPouch(dbName);
     // Triggers DB creation (skip_setup:false) and fails fast if CouchDB is down.
     await remote.info();
+    // A format 2 vault: no device migrates, and none waits for a claim.
+    await remote.put({ _id: "m:vault", type: "meta", format: 2, encrypted: false, encryption: null });
   });
 
   afterAll(async () => {

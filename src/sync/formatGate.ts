@@ -1,7 +1,7 @@
 // src/sync/formatGate.ts
 
 // The newest vault format this client reads and writes.
-export const SUPPORTED_FORMAT = 1;
+export const SUPPORTED_FORMAT = 2;
 
 export const META_DOC_ID = "m:vault";
 

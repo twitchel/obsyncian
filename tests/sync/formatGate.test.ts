@@ -12,8 +12,12 @@ const meta = (over: object = {}) => ({
 });
 
 describe("formatGate", () => {
-  it("supports format 1", () => {
-    expect(SUPPORTED_FORMAT).toBe(1);
+  it("supports format 2", () => {
+    expect(SUPPORTED_FORMAT).toBe(2);
+  });
+
+  it("allows format 2", () => {
+    expect(evaluateGate(meta({ format: 2 }))).toEqual({ ok: true, format: 2 });
   });
 
   it("treats a missing meta doc as format 1 and allows sync", () => {

@@ -35,6 +35,13 @@ describe("StatusBar", () => {
     expect(state.tip).toBe("Server error (HTTP 502).");
   });
 
+  it("shows the detail of a connecting status in the tooltip, with no notice", () => {
+    const { bar, state } = makeBar();
+    bar.update("connecting", "Another device is upgrading the vault.");
+    expect(state.tip).toBe("Another device is upgrading the vault.");
+    expect(state.notices).toEqual([]);
+  });
+
   it("clears the tooltip when the error ends", () => {
     const { bar, state } = makeBar();
     bar.update("error", "boom");

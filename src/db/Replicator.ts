@@ -1,6 +1,7 @@
 // src/db/Replicator.ts
 import type PouchDB from "pouchdb-core";
-import { META_DOC_ID, evaluateGate } from "../sync/formatGate";
+import { META_DOC_ID, SUPPORTED_FORMAT, evaluateGate } from "../sync/formatGate";
+import { MetaDoc, MigrationError, claimVault, loadDeviceId, migrateVault, readMeta } from "../sync/migrate";
 
 export type SyncStatus = "idle" | "connecting" | "active" | "paused" | "error" | "fatal";
 
@@ -34,15 +35,26 @@ function isFatal(e: unknown): boolean {
   return status === 401 || status === 403 || status === 404;
 }
 
-// Wait before the next read of the meta doc after a transient error.
+// Wait before the next read of the meta doc after a transient error or while
+// another device migrates.
 const GATE_RETRY_MS = 30_000;
 
-// A 404 on the meta doc GET means "no such doc" only when the body says so.
-// Any other 404 means the vault itself is missing, which stays fatal.
-function isMissingDoc(e: unknown): boolean {
-  const { status, reason } = (e ?? {}) as { status?: number; reason?: string };
-  return status === 404 && (reason === "missing" || reason === "deleted");
+// Claim tries that each get a 409 before the start-up waits as for a live claim.
+const CLAIM_ATTEMPTS = 3;
+
+export const UPGRADE_DETAIL = "Upgrading the vault to the new sync format.";
+export const WAIT_DETAIL = "Another device is upgrading the vault. VadeVault will check again in 30 s.";
+
+export interface ReplicatorOptions {
+  // The id in a migration claim. Default: the id kept in the local DB.
+  device?: string;
+  now?: () => number;
+  // Runs once the vault is format 2, before live sync: the Reconciler goes here,
+  // so it never pushes vault files into a format 1 vault.
+  beforeLive?: () => Promise<void>;
 }
+
+type Prepared = "live" | "wait" | "stop";
 
 export class Replicator {
   private handler: PouchDB.Replication.Sync<object> | null = null;
@@ -51,7 +63,11 @@ export class Replicator {
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private statusHandlers = new Set<(s: SyncStatus, detail?: string) => void>();
 
-  constructor(private local: PouchDB.Database, private remote: PouchDB.Database) {}
+  constructor(
+    private local: PouchDB.Database,
+    private remote: PouchDB.Database,
+    private options: ReplicatorOptions = {}
+  ) {}
 
   onStatus(cb: (s: SyncStatus, detail?: string) => void): () => void {
     this.statusHandlers.add(cb);
@@ -62,35 +78,30 @@ export class Replicator {
     for (const h of this.statusHandlers) h(s, detail);
   }
 
-  // Reads the meta doc first: sync starts only if the format gate passes.
+  // Live sync starts only on a format 2 vault: a format 1 vault is migrated
+  // first, or waited for while another device migrates it.
   async start(): Promise<void> {
     if (this.handler || this.starting) return;
     this.starting = true;
     const run = ++this.run;
     this.emit("connecting");
-    let meta: unknown;
+    let prepared: Prepared;
     try {
-      meta = await this.readMeta();
+      prepared = await this.prepare(run);
+      if (prepared === "live" && run === this.run) await this.options.beforeLive?.();
     } catch (err) {
       if (run !== this.run) return;
       this.starting = false;
-      this.fail(err);
-      // Fatal errors stay stopped; others read the meta doc again later.
-      if (!isFatal(err)) {
-        this.retryTimer = setTimeout(() => {
-          this.retryTimer = null;
-          void this.start();
-        }, GATE_RETRY_MS);
-      }
+      if (err instanceof MigrationError) this.emit("error", err.message);
+      else this.fail(err);
+      // Fatal errors stay stopped; others start again later.
+      if (!isFatal(err)) this.retryLater();
       return;
     }
     if (run !== this.run) return;
     this.starting = false;
-    const gate = evaluateGate(meta);
-    if (!gate.ok) {
-      this.emit("fatal", gate.message);
-      return;
-    }
+    if (prepared === "wait") this.retryLater();
+    if (prepared !== "live") return;
     // Chunks are up to 256 KiB: one push stays under 12.5 MiB (proxy limits),
     // and at most 50 MiB of docs wait in memory on a phone.
     this.handler = this.local
@@ -104,14 +115,54 @@ export class Replicator {
       .on("error", (err: unknown) => this.fail(err));
   }
 
-  // The meta doc, or null when the remote has none (format 1).
-  private async readMeta(): Promise<unknown> {
-    try {
-      return await this.remote.get(META_DOC_ID);
-    } catch (e) {
-      if (isMissingDoc(e)) return null;
-      throw e;
+  private retryLater(): void {
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
+      void this.start();
+    }, GATE_RETRY_MS);
+  }
+
+  // The v0.3 start-up. Reads `m:vault` from the remote, then: format 2 goes
+  // live; format 1 is claimed and migrated; a live claim of another device waits.
+  private async prepare(run: number): Promise<Prepared> {
+    for (let attempt = 0; attempt < CLAIM_ATTEMPTS; attempt++) {
+      let meta: MetaDoc | null;
+      try {
+        meta = await readMeta(this.remote);
+      } catch (err) {
+        // Offline, start only from a local DB that is format 2. Never migrate offline.
+        if (!isFatal(err) && (await this.localIsCurrent())) return "live";
+        throw err;
+      }
+      if (run !== this.run) return "stop";
+      const gate = evaluateGate(meta);
+      if (!gate.ok) {
+        this.emit("fatal", gate.message);
+        return "stop";
+      }
+      if (gate.format === SUPPORTED_FORMAT) {
+        // Pull once on the first v2 start, so the Reconciler sees the v2 docs.
+        if (!(await this.localIsCurrent())) await this.local.replicate.from(this.remote);
+        return "live";
+      }
+      const device = this.options.device ?? (await loadDeviceId(this.local));
+      const claim = await claimVault(this.remote, meta, device, this.options.now ?? Date.now);
+      if (run !== this.run) return "stop";
+      if (claim.kind === "busy") break;
+      if (claim.kind === "lost") continue;
+      this.emit("connecting", UPGRADE_DETAIL);
+      if (await migrateVault(this.local, this.remote, claim.rev)) return "live";
+      if (run !== this.run) return "stop";
     }
+    this.emit("connecting", WAIT_DETAIL);
+    return "wait";
+  }
+
+  // True when the local copy of `m:vault` is the supported format.
+  private async localIsCurrent(): Promise<boolean> {
+    const gate = evaluateGate(await readMeta(this.local));
+    return gate.ok && gate.format === SUPPORTED_FORMAT;
   }
 
   // A pulled meta doc that fails the gate stops the running sync at once.
