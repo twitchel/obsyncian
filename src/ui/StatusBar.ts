@@ -46,7 +46,7 @@ export class StatusBar {
     this.status = status;
     this.render();
     const isError = status === "error" || status === "fatal";
-    this.el.setTooltip(isError ? detail ?? "" : "");
+    this.el.setTooltip(detail ?? "");
     if (isError && detail) {
       if (detail !== this.lastNotified) this.notify(detail);
       this.lastNotified = detail;

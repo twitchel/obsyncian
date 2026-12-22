@@ -1,10 +1,11 @@
 // tests/db/Replicator.test.ts
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { Replicator } from "../../src/db/Replicator";
+import { Replicator, UPGRADE_DETAIL, WAIT_DETAIL } from "../../src/db/Replicator";
 import { LocalDatabase } from "../../src/db/LocalDatabase";
 import { makeNoteDoc } from "../../src/model/FileDoc";
 import type { SyncStatus } from "../../src/db/Replicator";
 import { createMemoryPouch } from "../helpers/pouch";
+import { guardLogsAgainst } from "../helpers/noSecretInLogs";
 
 async function waitFor(fn: () => Promise<boolean>, timeoutMs = 3000): Promise<void> {
   const start = Date.now();
@@ -97,8 +98,11 @@ describe("Replicator", () => {
         options = opts;
         return handle;
       },
+      get: async () => ({ _id: "m:vault", type: "meta", format: 2, encrypted: false, encryption: null }),
     } as unknown as PouchDB.Database;
-    await new Replicator(local, createMemoryPouch()).start();
+    const remote = createMemoryPouch();
+    await remote.put({ _id: "m:vault", type: "meta", format: 2, encrypted: false, encryption: null });
+    await new Replicator(local, remote).start();
     expect(options).toEqual({ live: true, retry: true, batch_size: 50, batches_limit: 4 });
   });
 
@@ -157,7 +161,7 @@ describe("Replicator", () => {
     });
 
     it.each([
-      ["an unknown format", { format: 2 }],
+      ["an unknown format", { format: 3 }],
       ["an encrypted vault", { encrypted: true }],
     ])("stops before sync on %s", async (_name, over) => {
       const localPouch = createMemoryPouch();
@@ -179,7 +183,8 @@ describe("Replicator", () => {
       const events = track(rep);
       await rep.start();
 
-      await remotePouch.put(meta({ format: 2 }));
+      const current = await remotePouch.get("m:vault");
+      await remotePouch.put(meta({ format: 3, _rev: current._rev }));
       await waitFor(async () => events.some(([s]) => s === "fatal"));
       expect(events[events.length - 1]).toEqual(["fatal", GATE]);
 
@@ -194,7 +199,8 @@ describe("Replicator", () => {
       const rep = new Replicator(localPouch, remotePouch);
       const events = track(rep);
       await rep.start();
-      await remotePouch.put(meta());
+      const current = await remotePouch.get("m:vault");
+      await remotePouch.put(meta({ format: 2, _rev: current._rev }));
       await new LocalDatabase(remotePouch).putFile(makeNoteDoc("b.md", "x", { mtime: 1, ctime: 1 }));
       await waitFor(async () => (await new LocalDatabase(localPouch).getFile("f:b.md")) !== null);
       rep.stop();
@@ -203,32 +209,39 @@ describe("Replicator", () => {
 
     describe("a failed meta read", () => {
       // A local handle whose sync() records the call and returns an inert handle.
+      // It has no meta doc, and a one-shot pull does nothing.
       function stubLocal() {
         const handle = { on: () => handle, cancel: () => {} };
-        return { sync: vi.fn(() => handle) } as unknown as PouchDB.Database & { sync: ReturnType<typeof vi.fn> };
+        return {
+          sync: vi.fn(() => handle),
+          get: async () => {
+            throw Object.assign(new Error("x"), { status: 404, reason: "missing" });
+          },
+          replicate: { from: async () => ({}) },
+        } as unknown as PouchDB.Database & { sync: ReturnType<typeof vi.fn> };
       }
+      // A remote whose meta GET fails with `err`. Its PUT records the call and fails with 502.
       const failingRemote = (err: object) =>
-        ({ get: async () => { throw Object.assign(new Error("x"), err); } }) as unknown as PouchDB.Database;
+        ({
+          get: async () => { throw Object.assign(new Error("x"), err); },
+          put: vi.fn(async () => { throw Object.assign(new Error("x"), { status: 502 }); }),
+        }) as unknown as PouchDB.Database & { put: ReturnType<typeof vi.fn> };
 
-      it("does not treat a missing meta doc as a missing vault", async () => {
-        const local = stubLocal();
-        const rep = new Replicator(local, failingRemote({ status: 404, reason: "missing" }));
-        const events = track(rep);
-        await rep.start();
-        expect(local.sync).toHaveBeenCalledTimes(1);
-        rep.stop();
-        expect(events.map(([s]) => s)).not.toContain("fatal");
-      });
-
-      it("treats a deleted meta doc as format 1", async () => {
-        const local = stubLocal();
-        const rep = new Replicator(local, failingRemote({ status: 404, reason: "deleted" }));
-        const events = track(rep);
-        await rep.start();
-        expect(local.sync).toHaveBeenCalledTimes(1);
-        rep.stop();
-        expect(events.map(([s]) => s)).not.toContain("fatal");
-      });
+      it.each(["missing", "deleted"])(
+        "treats a %s meta doc as format 1 and claims the vault, not as a missing vault",
+        async (reason) => {
+          const local = stubLocal();
+          const remote = failingRemote({ status: 404, reason });
+          const rep = new Replicator(local, remote, { device: "dev-a", now: () => 5 });
+          const events = track(rep);
+          await rep.start();
+          rep.stop();
+          expect(remote.put).toHaveBeenCalledWith(
+            expect.objectContaining({ format: 1, migration: { to: 2, device: "dev-a", startedAt: 5 } })
+          );
+          expect(events.map(([s]) => s)).not.toContain("fatal");
+        }
+      );
 
       it("stays fatal for a missing vault", async () => {
         const rep = new Replicator(
@@ -257,7 +270,7 @@ describe("Replicator", () => {
           get: async () => {
             calls++;
             if (calls === 1) throw new Error("failed to fetch");
-            throw Object.assign(new Error("x"), { status: 404, reason: "missing" });
+            return meta({ format: 2 });
           },
         } as unknown as PouchDB.Database;
         const local = stubLocal();
@@ -288,14 +301,18 @@ describe("Replicator", () => {
           handle.cancelled = true;
         },
       };
-      const local = { sync: () => handle } as unknown as PouchDB.Database;
+      const local = { sync: () => handle, get: async () => META2 } as unknown as PouchDB.Database;
       return { handle, local, fire: (ev: string, arg?: unknown) => listeners.get(ev)?.(arg) };
     }
+
+    const META2 = { _id: "m:vault", type: "meta", format: 2, encrypted: false, encryption: null };
 
     async function start() {
       const f = fakeSync();
       const events: Array<[SyncStatus, string | undefined]> = [];
-      const rep = new Replicator(f.local, createMemoryPouch());
+      const remote = createMemoryPouch();
+      await remote.put(META2);
+      const rep = new Replicator(f.local, remote);
       rep.onStatus((s, d) => events.push([s, d]));
       await rep.start();
       return { ...f, events, rep };
@@ -340,6 +357,231 @@ describe("Replicator", () => {
       t.handle.cancelled = false;
       await t.rep.start();
       expect(t.events.filter(([s]) => s === "connecting")).toHaveLength(2);
+    });
+  });
+
+  describe("v0.3 start-up", () => {
+    const TOKEN = "vvt_cred1_s3cretvalue";
+    const logs = guardLogsAgainst(TOKEN);
+    const NOW = 3_000_000_000;
+
+    const v1 = (path: string, content: string) => ({
+      _id: path,
+      type: "note",
+      path,
+      content,
+      mtime: 10,
+      ctime: 5,
+      size: content.length,
+    });
+    const meta = (over: object = {}) => ({
+      _id: "m:vault",
+      type: "meta",
+      format: 2,
+      encrypted: false,
+      encryption: null,
+      ...over,
+    });
+
+    function track(rep: Replicator) {
+      const events: Array<[SyncStatus, string | undefined]> = [];
+      rep.onStatus((s, d) => events.push([s, d]));
+      return events;
+    }
+
+    afterEach(() => vi.useRealTimers());
+
+    it("migrates a format 1 vault, then starts live sync", async () => {
+      const localPouch = createMemoryPouch();
+      const remotePouch = createMemoryPouch();
+      await remotePouch.bulkDocs([v1("a.md", "A")]);
+      const rep = new Replicator(localPouch, remotePouch, { device: "dev-a", now: () => NOW });
+      const events = track(rep);
+
+      await rep.start();
+
+      expect(await remotePouch.get("m:vault")).toMatchObject({ format: 2 });
+      expect((await new LocalDatabase(localPouch).getFile("f:a.md"))?.content).toBe("A");
+      expect(events).toContainEqual(["connecting", UPGRADE_DETAIL]);
+      await new LocalDatabase(remotePouch).putFile(makeNoteDoc("live.md", "x", { mtime: 1, ctime: 1 }));
+      await waitFor(async () => (await new LocalDatabase(localPouch).getFile("f:live.md")) !== null);
+      rep.stop();
+      expect(events.map(([s]) => s)).not.toContain("fatal");
+    });
+
+    it("does not migrate a format 2 vault", async () => {
+      const remotePouch = createMemoryPouch();
+      await remotePouch.bulkDocs([meta(), v1("a.md", "A")]);
+      const metaRev = (await remotePouch.get("m:vault"))._rev;
+      const rep = new Replicator(createMemoryPouch(), remotePouch, { device: "dev-a" });
+      const events = track(rep);
+
+      await rep.start();
+      rep.stop();
+
+      expect((await remotePouch.get("m:vault"))._rev).toBe(metaRev);
+      expect(await remotePouch.get("f:a.md").catch((e) => e.status)).toBe(404);
+      expect(events.map(([, d]) => d)).not.toContain(UPGRADE_DETAIL);
+    });
+
+    it("changes nothing on the remote when a second start finds the vault migrated", async () => {
+      const remotePouch = createMemoryPouch();
+      await remotePouch.bulkDocs([v1("a.md", "A"), v1("b.md", "B")]);
+      const first = new Replicator(createMemoryPouch(), remotePouch, { device: "dev-a", now: () => NOW });
+      await first.start();
+      first.stop();
+      const revs = async () =>
+        Object.fromEntries((await remotePouch.allDocs()).rows.map((r) => [r.id, r.value.rev]));
+      const before = await revs();
+      expect(before["f:a.md"]).toBeDefined();
+
+      const second = new Replicator(createMemoryPouch(), remotePouch, { device: "dev-b", now: () => NOW });
+      await second.start();
+      second.stop();
+
+      expect(await revs()).toEqual(before);
+    });
+
+    it("pulls the v2 docs once before the Reconciler hook on a first format 2 start", async () => {
+      const localPouch = createMemoryPouch();
+      const remotePouch = createMemoryPouch();
+      await remotePouch.put(meta());
+      await new LocalDatabase(remotePouch).putFile(makeNoteDoc("a.md", "A", { mtime: 1, ctime: 1 }));
+      let seen: string | undefined;
+      const rep = new Replicator(localPouch, remotePouch, {
+        beforeLive: async () => {
+          seen = (await new LocalDatabase(localPouch).getFile("f:a.md"))?.content;
+        },
+      });
+
+      await rep.start();
+      rep.stop();
+
+      expect(seen).toBe("A");
+    });
+
+    it("runs the Reconciler hook only after the migration ends", async () => {
+      const localPouch = createMemoryPouch();
+      const remotePouch = createMemoryPouch();
+      await remotePouch.bulkDocs([v1("a.md", "A")]);
+      const seen: Array<{ format?: number; local?: string }> = [];
+      const rep = new Replicator(localPouch, remotePouch, {
+        device: "dev-a",
+        now: () => NOW,
+        beforeLive: async () => {
+          seen.push({
+            format: ((await remotePouch.get("m:vault")) as unknown as { format: number }).format,
+            local: (await new LocalDatabase(localPouch).getFile("f:a.md"))?.content,
+          });
+        },
+      });
+
+      await rep.start();
+      rep.stop();
+
+      expect(seen).toEqual([{ format: 2, local: "A" }]);
+    });
+
+    describe("with stub handles", () => {
+      function stubLocal(localMeta: object | null = null) {
+        const handle = { on: () => handle, cancel: () => {} };
+        return {
+          sync: vi.fn(() => handle),
+          get: async () => {
+            if (localMeta) return localMeta;
+            throw Object.assign(new Error("x"), { status: 404, reason: "missing" });
+          },
+          replicate: { from: async () => ({}) },
+        } as unknown as PouchDB.Database & { sync: ReturnType<typeof vi.fn> };
+      }
+
+      it("waits while another device holds a live claim, then syncs after the claim ends", async () => {
+        vi.useFakeTimers();
+        let remoteMeta: object = meta({ format: 1, migration: { to: 2, device: "dev-b", startedAt: NOW - 60_000 } });
+        const remote = {
+          get: async () => remoteMeta,
+          put: vi.fn(),
+        } as unknown as PouchDB.Database & { put: ReturnType<typeof vi.fn> };
+        const local = stubLocal();
+        const beforeLive = vi.fn(async () => {});
+        const rep = new Replicator(local, remote, { device: "dev-a", now: () => NOW, beforeLive });
+        const events = track(rep);
+
+        await rep.start();
+
+        expect(events[events.length - 1]).toEqual(["connecting", WAIT_DETAIL]);
+        expect(remote.put).not.toHaveBeenCalled();
+        expect(beforeLive).not.toHaveBeenCalled();
+        expect(local.sync).not.toHaveBeenCalled();
+
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect(local.sync).not.toHaveBeenCalled();
+
+        remoteMeta = meta();
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect(beforeLive).toHaveBeenCalledTimes(1);
+        expect(local.sync).toHaveBeenCalledTimes(1);
+        expect(remote.put).not.toHaveBeenCalled();
+        rep.stop();
+      });
+
+      it("starts offline from a local format 2 meta doc", async () => {
+        const remote = {
+          get: async () => {
+            throw new Error("failed to fetch");
+          },
+        } as unknown as PouchDB.Database;
+        const local = stubLocal(meta());
+        const beforeLive = vi.fn(async () => {});
+        const rep = new Replicator(local, remote, { beforeLive });
+
+        await rep.start();
+        rep.stop();
+
+        expect(beforeLive).toHaveBeenCalledTimes(1);
+        expect(local.sync).toHaveBeenCalledTimes(1);
+      });
+
+      it("does not migrate offline", async () => {
+        const remote = {
+          get: async () => {
+            throw new Error("failed to fetch");
+          },
+          put: vi.fn(),
+        } as unknown as PouchDB.Database & { put: ReturnType<typeof vi.fn> };
+        const local = stubLocal(meta({ format: 1 }));
+        const rep = new Replicator(local, remote, { device: "dev-a" });
+        const events = track(rep);
+
+        await rep.start();
+        rep.stop();
+
+        expect(remote.put).not.toHaveBeenCalled();
+        expect(local.sync).not.toHaveBeenCalled();
+        expect(events).toContainEqual(["error", expect.any(String)]);
+      });
+
+      it("never puts the token in a status detail or a log", async () => {
+        vi.useFakeTimers();
+        const leak = () => new Error(`failed to fetch https://h.example/v/1 Authorization: Bearer ${TOKEN}`);
+        const remote = {
+          get: async () => {
+            throw Object.assign(new Error("x"), { status: 404, reason: "missing" });
+          },
+          put: async () => {
+            throw leak();
+          },
+        } as unknown as PouchDB.Database;
+        const rep = new Replicator(stubLocal(), remote, { device: "dev-a" });
+        const events = track(rep);
+
+        await rep.start();
+        rep.stop();
+
+        expect(events.length).toBeGreaterThan(0);
+        for (const [, detail] of events) expect(detail ?? "").not.toContain(TOKEN);
+        expect(logs.error).not.toHaveBeenCalledWith(expect.stringContaining(TOKEN));
+      });
     });
   });
 });
