@@ -1,7 +1,9 @@
 # VadeVault — Data Model v2 (Spec Addendum, issue #9)
 
-This addendum amends `2026-07-16-vadevault-plugin-design.md`. Where the two
-disagree, this addendum wins for the document format and the v1 → v2 migration.
+The format sections of this addendum are frozen in the design spec
+`2026-07-16-vadevault-plugin-design.md`, "Data model". That spec is the authority
+for the document format from here on. This addendum stays as the rationale, the
+decisions and the v1 to v2 migration design.
 
 Sections amended in the design spec:
 
