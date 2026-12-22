@@ -145,6 +145,11 @@ the `Reconciler` tries all file docs again on each start.
 DB→vault change feed. Subscribing earlier races the reconciler, and a feed-driven
 write can arm the suppressor that the reconciler's own push then consumes.
 
+The migration finishes before the Reconciler. If another device holds the claim, the
+`Replicator` waits for that claim to end. The Reconciler runs in the `Replicator`'s
+`beforeLive` hook. `main.ts` drops vault events until the Reconciler starts. The
+start-up `create` events of Obsidian would write `f:` docs before the migration.
+
 **Folder events.** Obsidian fires one event per folder, not per child, so
 `VaultWatcher` fans folder deletes and renames out to the notes beneath them, with
 an `allDocs` key range on `f:<folder>/` (`LocalDatabase.filesUnder`).
