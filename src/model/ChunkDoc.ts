@@ -19,6 +19,10 @@ export const INLINE_MAX_BYTES = 256 * 1024;
 // A reader refuses a larger chunk: a memory guard against a hostile server.
 export const MAX_CHUNK_BYTES = 1024 * 1024;
 
+// A hard ceiling on the size of one file doc from an untrusted source, in UTF-8
+// bytes. The user size setting (#12) can only be lower.
+export const MAX_FILE_BYTES = 64 * 1024 * 1024;
+
 const CHUNK_ID = /^h:[0-9a-f]{64}$/;
 
 export function isChunkId(id: unknown): id is string {

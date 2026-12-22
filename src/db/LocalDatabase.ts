@@ -1,20 +1,43 @@
 // src/db/LocalDatabase.ts
 import type PouchDB from "pouchdb-core";
 import { decodeFileId, encodeFileId, FILE_ID_PREFIX, FileDoc, makeNoteTombstone } from "../model/FileDoc";
-import { ChunkDoc, chunkFileDoc, isChunkId, verifyChunk } from "../model/ChunkDoc";
+import {
+  ChunkDoc,
+  CHUNK_BYTES,
+  chunkFileDoc,
+  isChunkId,
+  MAX_FILE_BYTES,
+  utf8ByteLength,
+  verifyChunk,
+} from "../model/ChunkDoc";
 import { Sha256Hex, sha256Hex } from "../model/sha256";
 
 // Bounded so a genuinely stuck document surfaces its error instead of spinning.
 const PUT_CONFLICT_RETRIES = 5;
 
-// The joined data of a file's chunks, or the chunk ids that are not usable yet.
-export type ChildrenRead = { ok: true; data: string } | { ok: false; missing: string[] };
+// The joined data of a file's chunks, the chunk ids that are not usable yet, or
+// the reason the doc is refused for good (its sizes are wrong).
+export type ChildrenRead =
+  | { ok: true; data: string }
+  | { ok: false; missing: string[] }
+  | { ok: false; refused: string };
 
-// Exactly one of content (a string) and children (chunk ids).
-function hasOneBody(d: { content?: unknown; children?: unknown }): boolean {
+const MAX_CHILDREN = Math.ceil(MAX_FILE_BYTES / CHUNK_BYTES);
+
+// Exactly one of content (a string) and children (chunk ids). The sizes are
+// bounded here, so an untrusted doc cannot name a file over MAX_FILE_BYTES.
+function hasOneBody(d: { content?: unknown; children?: unknown; size?: unknown }): boolean {
   if ((d.content === undefined) === (d.children === undefined)) return false;
+  if (typeof d.size === "number" && d.size > MAX_FILE_BYTES) return false;
   if (d.content !== undefined) return typeof d.content === "string";
-  return Array.isArray(d.children) && d.children.every(isChunkId);
+  return (
+    Array.isArray(d.children) &&
+    d.children.length <= MAX_CHILDREN &&
+    typeof d.size === "number" &&
+    Number.isInteger(d.size) &&
+    d.size >= 0 &&
+    d.children.every(isChunkId)
+  );
 }
 
 // A format 2 reader sees only file ids with a known format. This hides the v1
@@ -125,8 +148,10 @@ export class LocalDatabase {
   }
 
   // Reads and checks each chunk. A chunk that is absent, malformed, too large
-  // or fails its hash counts as missing. Never returns part of a file.
-  async readChildren(ids: string[]): Promise<ChildrenRead> {
+  // or fails its hash counts as missing. Never returns part of a file. The
+  // verified bytes of all ids, repeats included, must equal size and stay
+  // within MAX_FILE_BYTES, or the read is refused before the join.
+  async readChildren(ids: string[], size: number): Promise<ChildrenRead> {
     const keys = [...new Set(ids.filter(isChunkId))];
     const docs = new Map<string, unknown>();
     if (keys.length > 0) {
@@ -141,6 +166,12 @@ export class LocalDatabase {
     }
     const missing = [...new Set(ids.filter((id) => !data.has(id)))];
     if (missing.length > 0) return { ok: false, missing };
+    let total = 0;
+    for (const id of ids) total += utf8ByteLength(data.get(id) ?? "");
+    if (total !== size || total > MAX_FILE_BYTES) {
+      console.warn(`VadeVault: refused a chunked file: chunk bytes do not match its size`);
+      return { ok: false, refused: "size mismatch" };
+    }
     return { ok: true, data: ids.map((id) => data.get(id)).join("") };
   }
 

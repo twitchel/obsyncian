@@ -8,7 +8,7 @@ import type { ChildrenRead } from "../db/LocalDatabase";
 
 // Where a chunked doc's data and the current file docs come from.
 export interface ChunkSource {
-  readChildren(ids: string[]): Promise<ChildrenRead>;
+  readChildren(ids: string[], size: number): Promise<ChildrenRead>;
   getFile(id: string): Promise<FileDoc | null>;
 }
 
@@ -105,7 +105,13 @@ export class VaultWriter {
     const body: ChildrenRead =
       typeof doc.content === "string"
         ? { ok: true, data: doc.content }
-        : await this.chunks.readChildren(doc.children ?? []);
+        : await this.chunks.readChildren(doc.children ?? [], doc.size);
+    // A refused doc has bad sizes and no chunk will fix it: drop it.
+    if (!body.ok && "refused" in body) {
+      this.changePending(() => this.pending.delete(safePath));
+      console.warn(`VadeVault: dropped ${doc._id}: ${body.refused}`);
+      return;
+    }
     if (!body.ok) {
       this.changePending(() => this.pending.set(safePath, doc._id, body.missing));
       return;

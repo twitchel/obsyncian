@@ -121,7 +121,7 @@ describe("Reconciler", () => {
       await reconciler.run();
       const doc = await db.getFile("f:big.md");
       expect(doc?.children).toHaveLength(3);
-      expect(await db.readChildren(doc?.children ?? [])).toEqual({ ok: true, data: LARGE });
+      expect(await db.readChildren(doc?.children ?? [], doc?.size ?? 0)).toEqual({ ok: true, data: LARGE });
     });
 
     it("writes a DB-only chunked note into the vault", async () => {

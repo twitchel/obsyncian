@@ -317,8 +317,8 @@ describe("VaultWriter", () => {
       let release!: () => void;
       const gate = new Promise<void>((r) => (release = r));
       const realRead = db.readChildren.bind(db);
-      vi.spyOn(db, "readChildren").mockImplementationOnce(async (ids) => {
-        const result = await realRead(ids);
+      vi.spyOn(db, "readChildren").mockImplementationOnce(async (ids, size) => {
+        const result = await realRead(ids, size);
         await gate;
         return result;
       });
@@ -330,6 +330,16 @@ describe("VaultWriter", () => {
       release();
       await Promise.all([applying, arriving]);
       expect(await adapter.read("big.md")).toBe(LARGE);
+    });
+
+    it("drops a doc whose chunks do not add up to its size, and does not keep it pending", async () => {
+      const { adapter, writer, doc, chunks, pouch } = await chunkedSetup();
+      for (const c of chunks) await pouch.put(c);
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      await writer.apply({ ...doc, size: doc.size + 1 });
+      warn.mockRestore();
+      expect(await adapter.exists("big.md")).toBe(false);
+      expect(writer.pendingCount).toBe(0);
     });
 
     it("reports the pending count on each change", async () => {

@@ -2,7 +2,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { LocalDatabase } from "../../src/db/LocalDatabase";
 import { makeNoteDoc } from "../../src/model/FileDoc";
-import { CHUNK_BYTES, INLINE_MAX_BYTES, makeChunkDoc } from "../../src/model/ChunkDoc";
+import { CHUNK_BYTES, INLINE_MAX_BYTES, MAX_FILE_BYTES, makeChunkDoc } from "../../src/model/ChunkDoc";
 import { sha256Js } from "../../src/model/sha256";
 import { createMemoryPouch } from "../helpers/pouch";
 
@@ -241,7 +241,7 @@ describe("LocalDatabase", () => {
       expect(got?.children).toHaveLength(3);
       expect(stored.children).toEqual(got?.children);
       expect((await chunkIds(pouch)).sort()).toEqual([...(got?.children ?? [])].sort());
-      expect(await db.readChildren(got?.children ?? [])).toEqual({ ok: true, data: LARGE });
+      expect(await db.readChildren(got?.children ?? [], got?.size ?? 0)).toEqual({ ok: true, data: LARGE });
     });
 
     // Chunks get lower sequence numbers, so replication pushes them first.
@@ -318,7 +318,7 @@ describe("LocalDatabase", () => {
       const b = await makeChunkDoc("two", sha256Js);
       const c = await makeChunkDoc("three", sha256Js);
       await pouch.put(b);
-      expect(await db.readChildren([a._id, b._id, c._id])).toEqual({ ok: false, missing: [a._id, c._id] });
+      expect(await db.readChildren([a._id, b._id, c._id], 11)).toEqual({ ok: false, missing: [a._id, c._id] });
     });
 
     it("refuses a chunk with a bad hash, treats it as missing and logs the id", async () => {
@@ -327,7 +327,7 @@ describe("LocalDatabase", () => {
       const good = await makeChunkDoc("one", sha256Js);
       await pouch.put({ ...good, data: "tampered" });
       const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-      expect(await db.readChildren([good._id])).toEqual({ ok: false, missing: [good._id] });
+      expect(await db.readChildren([good._id], 3)).toEqual({ ok: false, missing: [good._id] });
       expect(warn).toHaveBeenCalledWith(expect.stringContaining(good._id));
       warn.mockRestore();
     });
@@ -338,18 +338,50 @@ describe("LocalDatabase", () => {
       const big = await makeChunkDoc("a".repeat(1024 * 1024 + 1), sha256Js);
       await pouch.put(big);
       const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-      expect(await db.readChildren([big._id])).toEqual({ ok: false, missing: [big._id] });
+      expect(await db.readChildren([big._id], 1024 * 1024 + 1)).toEqual({ ok: false, missing: [big._id] });
       warn.mockRestore();
     });
 
     it("treats a malformed id as missing without a lookup", async () => {
       const db = new LocalDatabase(createMemoryPouch());
-      expect(await db.readChildren(["f:a.md"])).toEqual({ ok: false, missing: ["f:a.md"] });
+      expect(await db.readChildren(["f:a.md"], 1)).toEqual({ ok: false, missing: ["f:a.md"] });
+    });
+
+    it("refuses when the summed bytes, repeats included, differ from size", async () => {
+      const pouch = createMemoryPouch();
+      const db = new LocalDatabase(pouch);
+      const a = await makeChunkDoc("abcd", sha256Js);
+      await pouch.put(a);
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      expect(await db.readChildren([a._id, a._id], 4)).toMatchObject({ ok: false, refused: expect.any(String) });
+      expect(warn).toHaveBeenCalled();
+      expect(warn.mock.calls.flat().join(" ")).not.toContain("abcd");
+      warn.mockRestore();
+    });
+
+    it("accepts a doc that repeats one chunk id when size matches", async () => {
+      const pouch = createMemoryPouch();
+      const db = new LocalDatabase(pouch);
+      const a = await makeChunkDoc("abcd", sha256Js);
+      await pouch.put(a);
+      expect(await db.readChildren([a._id, a._id, a._id], 12)).toEqual({ ok: true, data: "abcdabcdabcd" });
+    });
+
+    it("refuses a total over MAX_FILE_BYTES without a join", async () => {
+      const pouch = createMemoryPouch();
+      const db = new LocalDatabase(pouch);
+      const a = await makeChunkDoc("a".repeat(1024 * 1024), sha256Js);
+      await pouch.put(a);
+      const n = MAX_FILE_BYTES / (1024 * 1024) + 1;
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      const res = await db.readChildren(Array(n).fill(a._id), n * 1024 * 1024);
+      expect(res).toMatchObject({ ok: false, refused: expect.any(String) });
+      warn.mockRestore();
     });
 
     it("joins zero children to an empty file", async () => {
       const db = new LocalDatabase(createMemoryPouch());
-      expect(await db.readChildren([])).toEqual({ ok: true, data: "" });
+      expect(await db.readChildren([], 0)).toEqual({ ok: true, data: "" });
     });
   });
 
@@ -365,6 +397,21 @@ describe("LocalDatabase", () => {
     await pouch.put({ ...base, _id: "f:str.md", path: "str.md", children: id });
     await pouch.put({ ...base, _id: "f:ok.md", path: "ok.md", children: [id] });
     expect((await db.allFiles()).map((d) => d._id)).toEqual(["f:ok.md"]);
+  });
+
+  it("hides a chunked doc with too many children or a size over the cap", async () => {
+    const pouch = createMemoryPouch();
+    const db = new LocalDatabase(pouch);
+    const base = { type: "note", format: 2, mtime: 1, ctime: 1 };
+    const id = "h:" + "a".repeat(64);
+    const cap = Math.ceil(MAX_FILE_BYTES / CHUNK_BYTES);
+    await pouch.put({ ...base, _id: "f:many.md", path: "many.md", size: 1, children: Array(cap + 1).fill(id) });
+    await pouch.put({ ...base, _id: "f:huge.md", path: "huge.md", size: MAX_FILE_BYTES + 1, children: [id] });
+    await pouch.put({ ...base, _id: "f:inl.md", path: "inl.md", size: MAX_FILE_BYTES + 1, content: "x" });
+    await pouch.put({ ...base, _id: "f:neg.md", path: "neg.md", size: -1, children: [id] });
+    await pouch.put({ ...base, _id: "f:frac.md", path: "frac.md", size: 1.5, children: [id] });
+    await pouch.put({ ...base, _id: "f:atcap.md", path: "atcap.md", size: MAX_FILE_BYTES, children: Array(cap).fill(id) });
+    expect((await db.allFiles()).map((d) => d._id)).toEqual(["f:atcap.md"]);
   });
 
   it("onChange passes chunk arrivals to the second callback only", async () => {
