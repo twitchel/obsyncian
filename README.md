@@ -4,7 +4,8 @@ Self-hosted Obsidian vault sync via CouchDB live replication.
 
 VadeVault embeds PouchDB in the plugin as a local mirror of your vault and
 replicates it continuously against an [VadeVault server](https://github.com/vadevault/server)
-gateway. v0.1 syncs markdown notes only.
+gateway. It syncs every file in the vault: notes and attachments such as images
+and PDFs. Files in dot-folders, such as `.obsidian/` and `.trash/`, do not sync.
 
 ## Install
 
@@ -57,17 +58,20 @@ plugin warns when a remote host uses it.
   warns in settings when a remote `http://` location would send your token in
   cleartext. It sends the token as `Authorization: Bearer`, and only to the
   origin of the vault location.
-- **No end-to-end encryption yet (v0.1).** Notes are stored in plaintext on the
-  server; use only a server you trust until the encryption milestone lands.
+- **No end-to-end encryption yet.** Notes and attachments are stored in plaintext
+  on the server; use only a server you trust until the encryption milestone lands.
 - **Replicated documents are treated as untrusted:** the plugin validates every
   incoming file path and only ever writes inside your vault (no path traversal,
   no writes to `.obsidian/` or `.trash/`).
 
-## Limitations (v0.1)
+## Limitations
 
-- Notes only — non-`.md` files are ignored by design.
+- **Maximum file size.** A file larger than Settings → VadeVault → **Maximum file
+  size (MB)** does not sync. The default is 50 MB and the highest value is 64 MB
+  (1 MB = 1,048,576 bytes). The plugin shows a notice once for each such file.
+- **Memory.** The plugin holds a whole file in memory while it syncs it. A 50 MB
+  file needs about 150 to 250 MB for a short time. This can be too much on a phone.
 - Conflicts resolve last-write-wins; there is no manual merge UI yet.
-- Each note's full content lives in one document (no chunking or dedup).
 
 ## Development
 

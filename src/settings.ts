@@ -1,8 +1,11 @@
 // src/settings.ts
+import { MAX_FILE_BYTES } from "./model/ChunkDoc";
+
 // The fields saved to data.json. The token is not one: it is in Obsidian's SecretStorage.
 export interface PersistedSettings {
   vaultLocation: string; // <BASE_URL>/v/<vaultId>, copied from the server portal
   accessTokenSecretId: string; // SecretStorage id of the access token
+  maxFileMB: number; // a larger file does not sync; 1 MB = 1,048,576 bytes
 }
 
 // In memory: the persisted fields plus the token read from SecretStorage.
@@ -13,16 +16,33 @@ export interface VadeVaultSettings extends PersistedSettings {
 // Prefixed: SecretStorage ids can be shared by all plugins.
 export const DEFAULT_ACCESS_TOKEN_SECRET_ID = "vadevault-access-token";
 
+export const DEFAULT_MAX_FILE_MB = 50;
+
 export const DEFAULT_SETTINGS: VadeVaultSettings = {
   vaultLocation: "",
   accessTokenSecretId: DEFAULT_ACCESS_TOKEN_SECRET_ID,
+  maxFileMB: DEFAULT_MAX_FILE_MB,
   accessToken: "",
 };
 
 // The object for saveData(). Picks the persisted fields by name, so the token
 // and any other in-memory field never reach disk.
 export function toPersisted(settings: PersistedSettings): PersistedSettings {
-  return { vaultLocation: settings.vaultLocation, accessTokenSecretId: settings.accessTokenSecretId };
+  return {
+    vaultLocation: settings.vaultLocation,
+    accessTokenSecretId: settings.accessTokenSecretId,
+    maxFileMB: settings.maxFileMB,
+  };
+}
+
+// A positive finite number, else the default. data.json is user-editable.
+export function validMaxFileMB(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : DEFAULT_MAX_FILE_MB;
+}
+
+// The size limit in bytes, never above MAX_FILE_BYTES (64 MB).
+export function maxFileBytes(settings: Pick<PersistedSettings, "maxFileMB">): number {
+  return Math.min(validMaxFileMB(settings.maxFileMB) * 1024 * 1024, MAX_FILE_BYTES);
 }
 
 // The fields that settingsError and remoteUrlFor read.

@@ -2,7 +2,7 @@
 // The v1 -> v2 vault migration. Pure: it works on injected PouchDB handles.
 import type PouchDB from "pouchdb-core";
 import { ChunkDoc, chunkFileDoc } from "../model/ChunkDoc";
-import { FileDoc, makeNoteDoc, makeNoteTombstone } from "../model/FileDoc";
+import { FileDoc, makeNoteDoc, makeTombstone } from "../model/FileDoc";
 import { Sha256Hex, sha256Hex } from "../model/sha256";
 import { normalizeVaultPath } from "../vault/pathSafety";
 import { META_DOC_ID } from "./formatGate";
@@ -53,8 +53,8 @@ export function v2FromV1(doc: unknown): FileDoc | null {
 
   const note = makeNoteDoc(id, d.content, { mtime: d.mtime, ctime: d.ctime });
   if (d.deleted !== true) return note;
-  // A new doc has no revision, so drop the key that makeNoteTombstone sets.
-  const tombstone = makeNoteTombstone(note, d.mtime);
+  // A new doc has no revision, so drop the key that makeTombstone sets.
+  const tombstone = makeTombstone(note, d.mtime);
   delete tombstone._rev;
   return tombstone;
 }

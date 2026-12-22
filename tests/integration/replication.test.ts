@@ -2,7 +2,8 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { LocalDatabase } from "../../src/db/LocalDatabase";
 import { Replicator } from "../../src/db/Replicator";
-import { makeNoteDoc } from "../../src/model/FileDoc";
+import { makeBinaryDoc, makeNoteDoc } from "../../src/model/FileDoc";
+import { BINARY_CHUNK_RAW_BYTES } from "../../src/model/ChunkDoc";
 import { createMemoryPouch } from "../helpers/pouch";
 import { createHttpPouch } from "../helpers/httpPouch";
 import { FakeVaultAdapter } from "../helpers/FakeVaultAdapter";
@@ -123,6 +124,41 @@ describe("integration: replication through CouchDB", () => {
     bRep.stop();
     const onServer = await remote.allDocs({ keys: stored.children ?? [] });
     expect(onServer.rows.every((r) => "value" in r)).toBe(true);
+    expect(bWriter.pendingCount).toBe(0);
+  });
+
+  // A binary is base64 in chunks of 192 KiB raw. Device B decodes and writes
+  // the exact bytes, all 256 byte values included.
+  it("propagates a multi-chunk binary into device B's vault", async () => {
+    const bytes = Uint8Array.from({ length: BINARY_CHUNK_RAW_BYTES * 3 + 4321 }, (_, i) => (i * 31 + (i >> 9)) & 255);
+    const aPouch = createMemoryPouch();
+    const bPouch = createMemoryPouch();
+    const aDb = new LocalDatabase(aPouch);
+    const bDb = new LocalDatabase(bPouch);
+    const bVault = new FakeVaultAdapter();
+    const bWriter = new VaultWriter(bVault, new ChangeSuppressor(), bDb);
+    const unsub = bDb.onChange(
+      (doc) => void bWriter.apply(doc),
+      (id) => void bWriter.chunkArrived(id)
+    );
+    const aRep = new Replicator(aPouch, createHttpPouch(dbName));
+    const bRep = new Replicator(bPouch, createHttpPouch(dbName));
+    aRep.start();
+    bRep.start();
+
+    const stored = await aDb.putFile(makeBinaryDoc("files/big.pdf", bytes, { mtime: 1, ctime: 1 }));
+    expect(stored.children).toHaveLength(4);
+    const sameBytes = async () => {
+      if (!(await bVault.exists("files/big.pdf"))) return false;
+      const got = new Uint8Array(await bVault.readBinary("files/big.pdf"));
+      return got.length === bytes.length && got.every((b, i) => b === bytes[i]);
+    };
+    await waitFor(sameBytes);
+
+    unsub();
+    aRep.stop();
+    bRep.stop();
+    expect((await bDb.getFile("f:files/big.pdf"))?.type).toBe("binary");
     expect(bWriter.pendingCount).toBe(0);
   });
 });

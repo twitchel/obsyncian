@@ -1,36 +1,52 @@
 // tests/helpers/FakeVaultAdapter.ts
 import { FileStat, VaultAdapter } from "../../src/vault/VaultAdapter";
-import { isNote } from "../../src/model/FileDoc";
 
 interface Entry {
-  content: string;
+  data: string | Uint8Array; // text from write, bytes from writeBinary
   mtime: number;
   ctime: number;
 }
+
+const utf8 = new TextEncoder();
 
 export class FakeVaultAdapter implements VaultAdapter {
   private files = new Map<string, Entry>();
   now = 1;
 
-  async read(path: string): Promise<string> {
+  private entry(path: string): Entry {
     const e = this.files.get(path);
     if (!e) throw new Error(`not found: ${path}`);
-    return e.content;
+    return e;
+  }
+
+  async read(path: string): Promise<string> {
+    const { data } = this.entry(path);
+    return typeof data === "string" ? data : new TextDecoder().decode(data);
+  }
+
+  async readBinary(path: string): Promise<ArrayBuffer> {
+    const { data } = this.entry(path);
+    const bytes = typeof data === "string" ? utf8.encode(data) : data;
+    return bytes.slice().buffer;
   }
 
   async stat(path: string): Promise<FileStat> {
-    const e = this.files.get(path);
-    if (!e) throw new Error(`not found: ${path}`);
-    return { mtime: e.mtime, ctime: e.ctime, size: e.content.length };
+    const e = this.entry(path);
+    const size = typeof e.data === "string" ? utf8.encode(e.data).length : e.data.length;
+    return { mtime: e.mtime, ctime: e.ctime, size };
   }
 
   async write(path: string, content: string): Promise<void> {
+    this.put(path, content);
+  }
+
+  async writeBinary(path: string, data: ArrayBuffer): Promise<void> {
+    this.put(path, new Uint8Array(data.slice(0)));
+  }
+
+  private put(path: string, data: string | Uint8Array): void {
     const existing = this.files.get(path);
-    this.files.set(path, {
-      content,
-      mtime: this.now,
-      ctime: existing?.ctime ?? this.now,
-    });
+    this.files.set(path, { data, mtime: this.now, ctime: existing?.ctime ?? this.now });
   }
 
   async delete(path: string): Promise<void> {
@@ -41,7 +57,7 @@ export class FakeVaultAdapter implements VaultAdapter {
     return this.files.has(path);
   }
 
-  async listNotes(): Promise<string[]> {
-    return [...this.files.keys()].filter(isNote);
+  async listFiles(): Promise<string[]> {
+    return [...this.files.keys()];
   }
 }

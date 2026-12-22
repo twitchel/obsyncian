@@ -1,22 +1,40 @@
 // src/vault/VaultWriter.ts
 import { VaultAdapter } from "./VaultAdapter";
 import { ChangeSuppressor } from "./ChangeSuppressor";
-import { FileDoc, isNote } from "../model/FileDoc";
+import { FileDoc } from "../model/FileDoc";
+import { utf8ByteLength } from "../model/ChunkDoc";
+import { base64DecodedLength, decodeBase64 } from "../model/base64";
 import { fileDocPath } from "./pathSafety";
 import { PendingChunks } from "./PendingChunks";
+import { FileSizeLimit } from "./FileSizeLimit";
 import type { ChildrenRead } from "../db/LocalDatabase";
 
 // Where a chunked doc's data and the current file docs come from.
 export interface ChunkSource {
   readChildren(ids: string[], size: number): Promise<ChildrenRead>;
+  readBinaryChildren(ids: string[], size: number): Promise<ChildrenRead<Uint8Array>>;
   getFile(id: string): Promise<FileDoc | null>;
 }
 
 // Without a source every chunk is missing, so a chunked doc waits.
 const NO_CHUNKS: ChunkSource = {
   readChildren: async (ids) => ({ ok: false, missing: ids }),
+  readBinaryChildren: async (ids) => ({ ok: false, missing: ids }),
   getFile: async () => null,
 };
+
+function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+// The ArrayBuffer of a view, with no copy when the view spans all of it.
+function exactBuffer(bytes: Uint8Array): ArrayBuffer {
+  const { buffer, byteOffset, byteLength } = bytes;
+  if (buffer instanceof ArrayBuffer && byteOffset === 0 && byteLength === buffer.byteLength) return buffer;
+  return bytes.slice().buffer;
+}
 
 export class VaultWriter {
   // One in-flight operation per path. The changes feed delivers revisions of a
@@ -29,7 +47,8 @@ export class VaultWriter {
   constructor(
     private adapter: VaultAdapter,
     private suppressor: ChangeSuppressor,
-    private chunks: ChunkSource = NO_CHUNKS
+    private chunks: ChunkSource = NO_CHUNKS,
+    private limit: FileSizeLimit = new FileSizeLimit()
   ) {}
 
   // The number of paths whose file doc waits for a chunk.
@@ -89,8 +108,6 @@ export class VaultWriter {
       return;
     }
 
-    if (!isNote(safePath)) return;
-
     // A tombstone needs no chunks: it applies at once and ends a wait for the path.
     if (doc.deleted) {
       this.changePending(() => this.pending.delete(safePath));
@@ -100,30 +117,67 @@ export class VaultWriter {
       return;
     }
 
-    // Never write part of a file: with a chunk missing, the vault file stays
-    // as it is and the doc waits.
-    const body: ChildrenRead =
-      typeof doc.content === "string"
-        ? { ok: true, data: doc.content }
-        : await this.chunks.readChildren(doc.children ?? [], doc.size);
-    // A refused doc has bad sizes and no chunk will fix it: drop it.
-    if (!body.ok && "refused" in body) {
+    // Over the user's limit: skip before any chunk is read. It does not wait,
+    // because no chunk makes it fit.
+    if (!this.limit.allows(safePath, typeof doc.size === "number" ? doc.size : 0, "remote")) {
       this.changePending(() => this.pending.delete(safePath));
-      console.warn(`VadeVault: dropped ${doc._id}: ${body.refused}`);
       return;
     }
-    if (!body.ok) {
-      this.changePending(() => this.pending.set(safePath, doc._id, body.missing));
-      return;
-    }
-    this.changePending(() => this.pending.delete(safePath));
 
+    if (doc.type === "binary") {
+      const data = this.settle(safePath, doc, await this.binaryBody(doc));
+      if (data === null) return;
+      // The second guard: equal bytes need no write and arm no suppression. The
+      // size comes first, so a file of another size is not read into memory.
+      if (await this.adapter.exists(safePath)) {
+        const same =
+          (await this.adapter.stat(safePath)).size === data.length &&
+          bytesEqual(new Uint8Array(await this.adapter.readBinary(safePath)), data);
+        if (same) return;
+      }
+      await this.suppressed(safePath, () => this.adapter.writeBinary(safePath, exactBuffer(data)));
+      return;
+    }
+
+    const data = this.settle(safePath, doc, await this.noteBody(doc));
+    if (data === null) return;
+    // An inline note's size field is not checked against its content.
+    if (typeof doc.content === "string" && !this.limit.allows(safePath, utf8ByteLength(data), "remote")) return;
     if (await this.adapter.exists(safePath)) {
       const current = await this.adapter.read(safePath);
-      if (current === body.data) return;
+      if (current === data) return;
     }
+    await this.suppressed(safePath, () => this.adapter.write(safePath, data));
+  }
 
-    await this.suppressed(safePath, () => this.adapter.write(safePath, body.data));
+  private async noteBody(doc: FileDoc): Promise<ChildrenRead> {
+    if (typeof doc.content === "string") return { ok: true, data: doc.content };
+    return this.chunks.readChildren(doc.children ?? [], doc.size);
+  }
+
+  // A binary is base64, inline or in chunks; size is its raw byte count.
+  private async binaryBody(doc: FileDoc): Promise<ChildrenRead<Uint8Array>> {
+    if (typeof doc.content !== "string") return this.chunks.readBinaryChildren(doc.children ?? [], doc.size);
+    if (base64DecodedLength(doc.content) !== doc.size) return { ok: false, refused: "size mismatch" };
+    const data = decodeBase64(doc.content);
+    return data === null ? { ok: false, refused: "bad base64" } : { ok: true, data };
+  }
+
+  // Never write part of a file: with a chunk missing, the vault file stays as
+  // it is and the doc waits. A refused doc has bad sizes or data, and no chunk
+  // will fix it: drop it. Returns the data to write, or null.
+  private settle<T>(path: string, doc: FileDoc, body: ChildrenRead<T>): T | null {
+    if (!body.ok && "refused" in body) {
+      this.changePending(() => this.pending.delete(path));
+      console.warn(`VadeVault: dropped ${doc._id}: ${body.refused}`);
+      return null;
+    }
+    if (!body.ok) {
+      this.changePending(() => this.pending.set(path, doc._id, body.missing));
+      return null;
+    }
+    this.changePending(() => this.pending.delete(path));
+    return body.data;
   }
 
   // Runs a change to the pending map and reports a new count.

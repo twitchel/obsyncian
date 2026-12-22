@@ -3,7 +3,8 @@ import { LocalDatabase } from "../db/LocalDatabase";
 import { VaultAdapter } from "./VaultAdapter";
 import { ChangeSuppressor } from "./ChangeSuppressor";
 import { normalizeVaultPath } from "./pathSafety";
-import { decodeFileId, encodeFileId, isNote, makeNoteDoc } from "../model/FileDoc";
+import { FileSizeLimit } from "./FileSizeLimit";
+import { decodeFileId, encodeFileId, isNote, makeBinaryDoc, makeNoteDoc } from "../model/FileDoc";
 
 // A folder may be named "Archive.md", so the path suffix cannot decide this —
 // callers pass the kind from the Obsidian event (TFile vs TFolder).
@@ -19,42 +20,52 @@ export class VaultWatcher {
   constructor(
     private db: LocalDatabase,
     private adapter: VaultAdapter,
-    private suppressor: ChangeSuppressor
+    private suppressor: ChangeSuppressor,
+    private limit: FileSizeLimit = new FileSizeLimit()
   ) {}
 
   async onCreateOrModify(path: string): Promise<void> {
-    if (!isNote(path) || !isSyncable(path)) return;
+    if (!isSyncable(path)) return;
     if (this.suppressor.consume(path)) return;
-    const content = await this.adapter.read(path);
+    await this.push(path);
+  }
+
+  // A .md file is a note; every other file is a binary. The stat check comes
+  // first, so a file over the limit is never read into memory.
+  private async push(path: string): Promise<void> {
     const stat = await this.adapter.stat(path);
-    await this.db.putFile(makeNoteDoc(path, content, stat));
+    if (!this.limit.allows(path, stat.size, "local")) return;
+    const doc = isNote(path)
+      ? makeNoteDoc(path, await this.adapter.read(path), stat)
+      : makeBinaryDoc(path, new Uint8Array(await this.adapter.readBinary(path)), stat);
+    // The file can grow between the stat and the read.
+    if (!this.limit.allows(path, doc.size, "local")) return;
+    await this.db.putFile(doc);
   }
 
   // Obsidian fires a single event for a deleted folder, not one per child, so a
-  // folder delete is fanned out to the notes beneath it.
+  // folder delete is fanned out to the files beneath it.
   async onDelete(path: string, kind: VaultEntryKind): Promise<void> {
     if (kind === "folder") {
       await this.deleteUnder(path);
       return;
     }
-    if (!isNote(path) || !isSyncable(path)) return;
+    if (!isSyncable(path)) return;
     if (this.suppressor.consume(path)) return;
     await this.db.deleteFile(encodeFileId(path));
   }
 
   async onRename(oldPath: string, newPath: string, kind: VaultEntryKind): Promise<void> {
-    // A renamed folder likewise arrives as one event covering every note below it.
+    // A renamed folder likewise arrives as one event covering every file below it.
     if (kind === "folder") {
       await this.renameUnder(oldPath, newPath);
       return;
     }
-    if (isNote(oldPath) && isSyncable(oldPath) && !this.suppressor.consume(oldPath)) {
+    if (isSyncable(oldPath) && !this.suppressor.consume(oldPath)) {
       await this.db.deleteFile(encodeFileId(oldPath));
     }
-    if (isNote(newPath) && isSyncable(newPath) && !this.suppressor.consume(newPath)) {
-      const content = await this.adapter.read(newPath);
-      const stat = await this.adapter.stat(newPath);
-      await this.db.putFile(makeNoteDoc(newPath, content, stat));
+    if (isSyncable(newPath) && !this.suppressor.consume(newPath)) {
+      await this.push(newPath);
     }
   }
 

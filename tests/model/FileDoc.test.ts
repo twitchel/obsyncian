@@ -4,8 +4,9 @@ import {
   decodeFileId,
   encodeFileId,
   isNote,
+  makeBinaryDoc,
   makeNoteDoc,
-  makeNoteTombstone,
+  makeTombstone,
 } from "../../src/model/FileDoc";
 
 describe("isNote", () => {
@@ -16,6 +17,7 @@ describe("isNote", () => {
   it("rejects non-md paths", () => {
     expect(isNote("img/a.png")).toBe(false);
     expect(isNote("folder")).toBe(false);
+    expect(isNote("a.md.bak")).toBe(false);
   });
 });
 
@@ -83,10 +85,35 @@ describe("makeNoteDoc", () => {
   });
 });
 
-describe("makeNoteTombstone", () => {
+describe("makeBinaryDoc", () => {
+  // The base64 content is the writer's input; LocalDatabase stores it as chunks.
+  it("builds a format 2 binary doc with base64 content and size in raw bytes", () => {
+    const doc = makeBinaryDoc("img/p.png", Uint8Array.from([0, 1, 254, 255]), { mtime: 3, ctime: 2 });
+    expect(doc).toEqual({
+      _id: "f:img/p.png",
+      type: "binary",
+      format: 2,
+      path: "img/p.png",
+      mtime: 3,
+      ctime: 2,
+      size: 4,
+      content: "AAH+/w==",
+    });
+    expect(Object.keys(doc)).toEqual([
+      "_id", "type", "format", "path", "mtime", "ctime", "size", "content",
+    ]);
+  });
+});
+
+describe("makeTombstone", () => {
+  it("keeps the type of a binary file", () => {
+    const live = makeBinaryDoc("p.png", Uint8Array.from([1, 2, 3]), { mtime: 1, ctime: 7 });
+    expect(makeTombstone(live, 50)).toMatchObject({ type: "binary", deleted: true, content: "", size: 0 });
+  });
+
   it("builds a tombstone with empty content, size 0 and a fixed key order", () => {
     const live = { ...makeNoteDoc("a.md", "hello", { mtime: 1, ctime: 7 }), _rev: "1-x" };
-    const tomb = makeNoteTombstone(live, 50);
+    const tomb = makeTombstone(live, 50);
     expect(tomb).toEqual({
       _id: "f:a.md",
       _rev: "1-x",
