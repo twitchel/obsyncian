@@ -238,38 +238,208 @@ as events the UI subscribes to.
 
 ## Data model
 
-- **File doc** (`_id` = vault-relative path):
-  `{ path, mtime, ctime, size, type: "note" | "binary", children: [chunkHashes], deleted?: bool }`.
-  Holds metadata + chunk references, never full content.
-- **Chunk doc** (`_id` = `h:<hash>`): `{ data: string }`. Content-addressed by
-  hash of the chunk. Immutable and deduplicated — identical chunks across files
-  and revisions are stored once.
-- **Settings/meta doc:** stores encryption salt and plugin metadata.
+This section is the frozen **format 2** of the vault documents. It is the authority
+for the format. Format 1 (v0.1: one whole-file note doc per path, `_id` = path,
+no `format` field, no meta doc) is obsolete. A format 2 client reads it only
+through the migration.
+
+### Doc ids
+
+| Prefix | Doc | Id |
+| --- | --- | --- |
+| `f:` | File doc | `f:` + canonical vault path |
+| `h:` | Chunk doc | `h:` + lowercase hex SHA-256 of the UTF-8 bytes of the stored `data` string |
+| `m:` | Meta and control docs | `m:vault` |
+| `s:` | Reserved for settings docs (#60) | — |
+
+- A reader ignores a doc whose id has an unknown prefix.
+- The id applies no Unicode normalization. The id holds the path as the vault
+  reports it.
+- Ids are case-sensitive. `A.md` and `a.md` are two docs.
+
+### Path rule
+
+For each file doc, `VaultWriter` and `Reconciler` do these steps. `fileDocPath`
+implements them.
+
+1. Remove the `f:` prefix from the id. If the id has no `f:` prefix, drop the doc.
+2. If `normalizeVaultPath(path)` is `null` or differs from the decoded path, drop
+   and log the doc.
+3. If `doc.path` differs from the decoded path, drop and log the doc.
+4. Write only to the decoded path.
+
+The decoded id, the canonical path and `doc.path` are always equal.
+
+### Meta doc `m:vault`
+
+```ts
+interface MetaDoc {
+  _id: "m:vault";
+  _rev?: string;
+  type: "meta";
+  format: number;     // the single version field of the vault
+  encrypted: boolean; // false until encryption ships (#18)
+  encryption: null | { scheme: string; [field: string]: unknown }; // shape owned by #18
+  migration?: { to: number; device: string; startedAt: number }; // claim during a v1 to v2 migration
+}
+```
+
+- `format` is the only version field of the vault. The `format` of a file doc is
+  the format that its writer used.
+- `encryption` is `null` while `encrypted` is `false`. #18 defines its shape.
+- `migration` exists only while a device migrates the vault. A claim older than
+  15 minutes is stale.
+- Only a direct PUT to the remote writes `m:vault`. No device writes it to the
+  local database, so replication makes no conflict on it. A 409 on the PUT orders
+  the writers.
+
+Read rules:
+
+1. No `m:vault` doc: the vault is format 1.
+2. `encrypted: true`: refuse the vault.
+3. A `format` that the reader does not know: refuse the vault.
+4. A doc with no integer `format` of 1 or more, or with a non-boolean
+   `encrypted`: refuse the vault.
+5. Else read with the reader of that `format`.
+
+The plugin stops sync on a refused vault. It shows "This vault uses a newer sync
+format. Update the VadeVault plugin."
+
+### File doc
+
+```ts
+type FileType = "note" | "binary";
+
+interface FileDocBase {
+  _id: string;      // "f:" + path
+  _rev?: string;
+  type: FileType;
+  format: 2;
+  path: string;     // canonical vault path, equal to the decoded _id
+  mtime: number;    // ms since epoch, from the writer's vault stat
+  ctime: number;
+  size: number;
+  deleted?: true;
+}
+interface InlineFileDoc extends FileDocBase {
+  content: string;    // note text, or base64 for a binary
+}
+interface ChunkedFileDoc extends FileDocBase {
+  children: string[]; // chunk ids in file order
+}
+type FileDoc = InlineFileDoc | ChunkedFileDoc;
+```
+
+| Field | Rule |
+| --- | --- |
+| `type` | A path that ends in `.md`, in any letter case, is a `note`. Every other path is a `binary`. A reader decodes by `type`. |
+| `format` | `2`. A reader skips a file doc with another value. |
+| `size` | Bytes of the file. A note: UTF-8 bytes of the text. A binary: raw bytes after the base64 decode. |
+| body | Exactly one of `content` and `children`. A doc with both or neither is invalid. |
+| key order | `_id`, `_rev`, `type`, `format`, `path`, `mtime`, `ctime`, `size`, `deleted`, then `content` or `children`. A writer uses this order, so equal docs get equal revisions. |
+
+- The file is the concatenation of the decoded chunks, in `children` order. A
+  chunk id can repeat.
+- A tombstone has `deleted: true`, `content: ""` and `size: 0`. It keeps the
+  `type` of the file.
+- An empty binary has `children: []` and `size: 0`.
+- A reader ignores unknown fields.
+
+### Chunk doc
+
+```ts
+interface ChunkDoc {
+  _id: string;     // "h:" + lowercase hex SHA-256 of the UTF-8 bytes of data
+  _rev?: string;
+  type: "chunk";
+  data: string;
+}
+```
+
+- Key order: `_id`, `_rev`, `type`, `data`.
+- Note chunk: `data` is UTF-8 text.
+- Binary chunk: `data` is base64 as in RFC 4648, with `=` padding. The decoder is
+  strict. It refuses a bad length, a bad character and a `=` that is not at the end.
+- The hash covers the stored string, so a reader checks it without the file type.
+- A writer cuts a note into pieces of at most 256 KiB of UTF-8, between code
+  points. A writer cuts a binary into pieces of 192 KiB of raw bytes. Each piece
+  except the last encodes to 256 KiB of base64 with no padding.
+- Chunk boundaries are not part of the format. A reader decodes or joins each
+  chunk alone. A writer can use other boundaries.
+- A note of 256 KiB of UTF-8 or less stays inline in `content`. A writer always
+  chunks a binary. A reader accepts both forms for both types.
+
+### Reader limits
+
+A reader treats a replicated doc as untrusted input.
+
+| Limit | Value |
+| --- | --- |
+| `data` of one chunk | 1 MiB at most. A larger chunk counts as missing. |
+| `MAX_FILE_BYTES` | 64 MiB of file bytes. A larger `size` makes the doc invalid. |
+| `children` of a note | 256 at most |
+| `children` of a binary | 342 at most |
+| chunk hash | The hash of `data` must equal the id. A bad hash counts as missing. |
+| `size` of a chunked doc | A non-negative integer. |
+| summed size | The sizes of all `children` ids, repeats included, must equal `size` and must not pass `MAX_FILE_BYTES`. A note counts UTF-8 bytes. A binary counts decoded bytes, from the base64 length and padding. A reader checks the sum before it joins or decodes. |
+| inline binary | The decoded length of `content` must equal `size`. |
+
+A reader does not write a file when a chunk is missing, too large or has a bad
+hash. A reader refuses a doc with a wrong size sum or bad base64.
+
+### Safe replication order
+
+No transaction covers more than one doc, so the reader rule gives the safety.
+
+1. A writer stores the chunks of a file first, then the file doc.
+2. A reader never writes a file with a missing chunk. It does not change or delete
+   the vault file. It waits for the chunk, and it tries again when the chunk
+   arrives and on each start.
+3. A tombstone applies at once.
+
+### Format change rule
+
+The format is frozen. A change after the freeze must be additive. #64 freezes the
+format for 1.0.
+
+A change is **additive** when old readers can ignore it:
+
+- a new optional field on a doc, or
+- a new id prefix.
+
+Any other change needs a new `format` integer. Examples: a new required field, a
+changed meaning of a field, a new `type`, a new hash, a new chunk encoding. For
+a new `format`, update the server vault reader first. Until then the server
+refuses to read the vault, and sync still works.
 
 ## Data flow
 
 **Write path (local edit → remote):**
 1. `VaultWatcher` catches `modify`/`create`/`delete`/`rename`.
-2. Content is read, split by `chunker` into chunks; each chunk hashed → chunk
-   docs `put` (skipped if hash already exists).
-3. File doc updated with new `children` + `mtime`.
+2. `LocalDatabase` builds the file doc. A note of 256 KiB or less stays inline. A
+   larger note and every binary are split into chunk docs (see "Chunking").
+3. `LocalDatabase` stores the chunks that do not exist yet, then the file doc.
 4. `Replicator`'s live sync pushes changed docs to CouchDB automatically.
 
 **Read path (remote change → local):**
 1. Live replication pulls new revisions into local PouchDB.
 2. `LocalDatabase` changes feed emits the changed file doc.
-3. `VaultWriter` fetches referenced chunks, reassembles content, and writes to
-   the vault (create/modify/delete/rename).
+3. `VaultWriter` applies the path rule. It reads `content`, or it gets the
+   `children`, checks each hash, joins the chunks and writes to the vault
+   (create/modify/delete/rename).
+4. If a chunk is missing, `VaultWriter` writes nothing. It tries again when the
+   chunk arrives and on each start.
 
 **Loop prevention:** Every DB→vault write sets a suppression flag / known-mtime
 so the resulting vault event is ignored and does not echo back into the DB.
 
 ## Chunking
 
-Files are split into bounded chunks (~1MB, fixed or content-defined). This keeps
-CouchDB docs small (avoids attachment/size limits), enables dedup, and supports
-efficient partial-file sync. Binaries are base64-encoded per chunk. Notes and
-binaries share the same code path; `type` only guides conflict strategy.
+A note of 256 KiB of UTF-8 or less stays inline in the file doc. A larger note is
+split into fixed chunks of at most 256 KiB. A binary is always split into chunks
+of 192 KiB of raw bytes, stored as base64. A chunk doc has the id `h:` + the
+SHA-256 of its `data`, so identical chunks are stored once. Chunks keep CouchDB
+docs small. Field details, limits and the replication order are in "Data model".
 
 ## Encryption (optional)
 
