@@ -1,6 +1,6 @@
 # VadeVault task runner. CI invokes ONLY these targets; use them locally too.
 .DEFAULT_GOAL := help
-.PHONY: help install lint typecheck test test-integration build check-bundle security check ci version release-check release
+.PHONY: help install lint typecheck test test-integration build check-bundle security check ci version release-check release-compat release
 
 help: ## List available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
@@ -44,6 +44,11 @@ release-check: ## Verify the version files match a tag: make release-check TAG=X
 	@test -n "$(TAG)" || { echo "usage: make release-check TAG=X.Y.Z"; exit 1; }
 	node scripts/version.mjs --check $(TAG)
 
-release: release-check ci ## Create the GitHub release for TAG (CI runs this; needs gh and GH_TOKEN)
+release-compat: ## Print the "Compatible with" line from manifest.json and compat.json
+	@node scripts/compat-line.mjs
+
+# gh puts --notes first, then a blank line, then the generated notes.
+release: release-check release-compat ci ## Create the GitHub release for TAG (CI runs this; needs gh and GH_TOKEN)
 	gh release create "$(TAG)" --title "$(TAG)" --verify-tag --generate-notes \
+		--notes "$$(node scripts/compat-line.mjs)" \
 		main.js manifest.json $(wildcard styles.css)

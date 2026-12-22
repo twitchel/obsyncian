@@ -96,12 +96,16 @@ make test-integration   # needs a local CouchDB (docker compose up -d)
 
 1. Run `make version BUMP=patch` (or `minor`, `major`, or an exact `X.Y.Z`).
    This updates `manifest.json`, `package.json` and `versions.json` together.
+   In the same PR, update `compat.json`. `serverMin` is the oldest server that works
+   with this plugin. `serverPair` is the server version that ships with this plugin.
 2. Commit the change and merge it to `main`.
 3. Tag the merge commit with the bare version and push the tag:
    `git tag 0.1.1 && git push origin 0.1.1`.
 
 The Release workflow checks that the files match the tag, runs `make ci`,
-and creates the GitHub release.
+and creates the GitHub release. The first line of the notes is the "Compatible with" line.
+The release stops before it creates anything if `compat.json` has a missing or invalid value.
+To preview the line, run `make release-compat`.
 
 ## License
 
