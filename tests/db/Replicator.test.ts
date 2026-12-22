@@ -124,7 +124,7 @@ describe("Replicator", () => {
       const events = track(rep);
       await new LocalDatabase(remotePouch).putFile(makeNoteDoc("a.md", "x", { mtime: 1, ctime: 1 }));
       await rep.start();
-      await waitFor(async () => (await new LocalDatabase(localPouch).getFile("a.md")) !== null);
+      await waitFor(async () => (await new LocalDatabase(localPouch).getFile("f:a.md")) !== null);
       rep.stop();
       expect(events.map(([s]) => s)).not.toContain("fatal");
     });
@@ -154,7 +154,7 @@ describe("Replicator", () => {
       await rep.start();
       await new Promise((r) => setTimeout(r, 200));
       expect(events[events.length - 1]).toEqual(["fatal", GATE]);
-      expect(await new LocalDatabase(localPouch).getFile("a.md")).toBeNull();
+      expect(await new LocalDatabase(localPouch).getFile("f:a.md")).toBeNull();
     });
 
     it("stops a running sync when a meta doc arrives on the live feed", async () => {
@@ -170,7 +170,7 @@ describe("Replicator", () => {
 
       await new LocalDatabase(remotePouch).putFile(makeNoteDoc("late.md", "x", { mtime: 1, ctime: 1 }));
       await new Promise((r) => setTimeout(r, 300));
-      expect(await new LocalDatabase(localPouch).getFile("late.md")).toBeNull();
+      expect(await new LocalDatabase(localPouch).getFile("f:late.md")).toBeNull();
     });
 
     it("keeps syncing when a meta doc arrives on the live feed and passes the gate", async () => {
@@ -181,7 +181,7 @@ describe("Replicator", () => {
       await rep.start();
       await remotePouch.put(meta());
       await new LocalDatabase(remotePouch).putFile(makeNoteDoc("b.md", "x", { mtime: 1, ctime: 1 }));
-      await waitFor(async () => (await new LocalDatabase(localPouch).getFile("b.md")) !== null);
+      await waitFor(async () => (await new LocalDatabase(localPouch).getFile("f:b.md")) !== null);
       rep.stop();
       expect(events.map(([s]) => s)).not.toContain("fatal");
     });
