@@ -8,7 +8,7 @@ import {
   settingsError,
 } from "./settings";
 import { MAX_FILE_BYTES } from "./model/ChunkDoc";
-import { createRemotePouch } from "./db/createPouch";
+import { createRemotePouch, createServerCheck } from "./db/createPouch";
 import { Replicator } from "./db/Replicator";
 
 const SECRET_ID_PATTERN = /^[a-z0-9-]+$/;
@@ -114,7 +114,9 @@ export class VadeVaultSettingTab extends PluginSettingTab {
             return;
           }
           const remote = createRemotePouch(this.plugin.settings);
-          const rep = new Replicator(remote, remote);
+          const rep = new Replicator(remote, remote, {
+            serverCheck: createServerCheck(this.plugin.settings),
+          });
           const result = await rep.testConnection();
           new Notice(result.ok ? "Connection OK" : `Failed: ${result.error}`);
         })
