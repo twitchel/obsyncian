@@ -19,10 +19,19 @@ export function statusText(status: SyncStatus): string {
   }
 }
 
+// The badges after the status text: files that wait for chunks, then conflicts.
+export function statusSuffix(pending: number, conflicts: number): string {
+  let suffix = "";
+  if (pending > 0) suffix += ` · ${pending} waiting`;
+  if (conflicts > 0) suffix += ` · ${conflicts} ${conflicts === 1 ? "conflict" : "conflicts"}`;
+  return suffix;
+}
+
 export class StatusBar {
   private lastNotified: string | undefined;
   private status: SyncStatus = "idle";
   private pending = 0;
+  private conflicts = 0;
 
   constructor(
     private el: { setText(t: string): void; setTooltip(t: string): void },
@@ -35,9 +44,14 @@ export class StatusBar {
     this.render();
   }
 
+  // The number of files with conflicting revisions. Changes the text only.
+  setConflicts(count: number): void {
+    this.conflicts = count;
+    this.render();
+  }
+
   private render(): void {
-    const suffix = this.pending > 0 ? ` · ${this.pending} waiting` : "";
-    this.el.setText(statusText(this.status) + suffix);
+    this.el.setText(statusText(this.status) + statusSuffix(this.pending, this.conflicts));
   }
 
   // The detail goes to the tooltip. A Notice shows once for each new error;

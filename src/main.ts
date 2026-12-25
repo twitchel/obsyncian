@@ -13,6 +13,7 @@ import { ChangeSuppressor } from "./vault/ChangeSuppressor";
 import { VaultEntryKind, VaultWatcher } from "./vault/VaultWatcher";
 import { VaultWriter } from "./vault/VaultWriter";
 import { FileSizeLimit } from "./vault/FileSizeLimit";
+import { ConflictResolver, conflictNoticeText } from "./conflict/ConflictResolver";
 import { Reconciler } from "./sync/Reconciler";
 import { reconcileSafely } from "./sync/reconcileSafely";
 import { scrubError } from "./errors";
@@ -35,6 +36,7 @@ export default class VadeVaultPlugin extends Plugin {
   private watcher!: VaultWatcher;
   private writer!: VaultWriter;
   private reconciler!: Reconciler;
+  private conflictResolver!: ConflictResolver;
   // False until the start-up ends: the vault is format 2 and the Reconciler runs.
   private vaultReady = false;
   private unsubscribers: Array<() => void> = [];
@@ -78,6 +80,10 @@ export default class VadeVaultPlugin extends Plugin {
     this.writer = new VaultWriter(adapter, suppressor, this.localDb, limit);
     this.unsubscribers.push(this.writer.onPendingCount((n) => this.statusBar.setPending(n)));
     this.reconciler = new Reconciler(this.localDb, adapter, this.watcher, this.writer);
+    this.conflictResolver = new ConflictResolver(this.localDb);
+    this.unsubscribers.push(
+      this.conflictResolver.onChange((q) => this.statusBar.setConflicts(q.size))
+    );
 
     // Vault -> DB. Every handler is fire-and-forget, so each one reports its own
     // failure: without this a rejected write is an unhandled rejection in the
@@ -111,6 +117,14 @@ export default class VadeVaultPlugin extends Plugin {
       callback: () => this.restartSync(),
     });
 
+    // Detection only: the modal that resolves a conflict comes later.
+    this.addCommand({
+      id: "resolve-conflicts",
+      name: "Resolve conflicts",
+      callback: () =>
+        new Notice(`VadeVault: ${conflictNoticeText([...this.conflictResolver.conflicts().keys()])}`),
+    });
+
     // Start once the workspace is ready. The Replicator migrates a format 1
     // vault (or waits for it), then calls reconcileOnce, then starts live sync.
     this.app.workspace.onLayoutReady(() => this.startSync(this.localPouch!));
@@ -136,6 +150,11 @@ export default class VadeVaultPlugin extends Plugin {
         }
       )
     );
+
+    // The scan runs after the Reconciler and the feed. A failed scan is
+    // reported; live sync goes on.
+    this.unsubscribers.push(() => this.conflictResolver.stop());
+    await this.conflictResolver.start().catch((e) => this.reportFailure(e));
   }
 
   onunload(): void {

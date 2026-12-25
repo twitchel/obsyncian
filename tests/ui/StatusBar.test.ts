@@ -1,6 +1,6 @@
 // tests/ui/StatusBar.test.ts
 import { describe, it, expect } from "vitest";
-import { statusText, StatusBar } from "../../src/ui/StatusBar";
+import { statusText, statusSuffix, StatusBar } from "../../src/ui/StatusBar";
 
 describe("statusText", () => {
   it("maps statuses to labels", () => {
@@ -10,6 +10,18 @@ describe("statusText", () => {
     expect(statusText("fatal")).toContain("Stopped");
     expect(statusText("idle")).toContain("Idle");
     expect(statusText("connecting")).toContain("Connecting");
+  });
+});
+
+describe("statusSuffix", () => {
+  it("is empty with no waiting file and no conflict", () => {
+    expect(statusSuffix(0, 0)).toBe("");
+  });
+
+  it("uses the singular and the plural", () => {
+    expect(statusSuffix(0, 1)).toBe(" · 1 conflict");
+    expect(statusSuffix(0, 3)).toBe(" · 3 conflicts");
+    expect(statusSuffix(2, 0)).toBe(" · 2 waiting");
   });
 });
 
@@ -74,6 +86,19 @@ describe("StatusBar", () => {
     expect(state.text).toBe("⟳ VadeVault: Syncing · 2 waiting");
     bar.setPending(0);
     expect(state.text).toBe("⟳ VadeVault: Syncing");
+  });
+
+  it("shows the conflict count when it is above 0, next to the waiting count", () => {
+    const { bar, state } = makeBar();
+    bar.update("paused");
+    bar.setConflicts(2);
+    expect(state.text).toBe("✓ VadeVault: Synced · 2 conflicts");
+    bar.setPending(1);
+    expect(state.text).toBe("✓ VadeVault: Synced · 1 waiting · 2 conflicts");
+    bar.setConflicts(1);
+    expect(state.text).toBe("✓ VadeVault: Synced · 1 waiting · 1 conflict");
+    bar.setConflicts(0);
+    expect(state.text).toBe("✓ VadeVault: Synced · 1 waiting");
   });
 
   it("does not raise the error notice again on a pending change", () => {
