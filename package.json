@@ -1,6 +1,6 @@
 {
   "name": "vadevault",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Self-hosted Obsidian vault sync via CouchDB live replication.",
   "main": "main.js",
   "scripts": {
