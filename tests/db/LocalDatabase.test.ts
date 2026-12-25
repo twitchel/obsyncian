@@ -548,4 +548,54 @@ describe("LocalDatabase", () => {
     expect(files).toEqual(["f:a.md"]);
     expect(chunks).toEqual([chunk._id]);
   });
+
+  describe("conflict leaves", () => {
+    const base = { _id: "f:p.png", type: "binary", format: 2, path: "p.png", ctime: 1, size: 1 };
+    const leafA = { ...base, _rev: "1-aaa", mtime: 2, content: "AQ==" };
+    const leafB = { ...base, _rev: "1-bbb", mtime: 1, content: "Ag==" };
+
+    async function conflicted() {
+      const pouch = createMemoryPouch();
+      await pouch.bulkDocs([leafA, leafB] as never, { new_edits: false });
+      return { pouch, db: new LocalDatabase(pouch) };
+    }
+
+    it("conflictedFile returns the winner with its losing revisions", async () => {
+      const { db } = await conflicted();
+      const doc = await db.conflictedFile("f:p.png");
+      expect(doc?._rev).toBe("1-bbb");
+      expect(doc?._conflicts).toEqual(["1-aaa"]);
+      expect(await db.conflictedFile("f:none.png")).toBeNull();
+      expect(await db.conflictedFile("h:abc")).toBeNull();
+    });
+
+    it("fileLeaves reads each leaf, and gives null for a leaf that is gone", async () => {
+      const { pouch, db } = await conflicted();
+      const got = await db.fileLeaves("f:p.png", ["1-aaa", "1-bbb"]);
+      expect(got?.map((d) => [d._rev, d.content])).toEqual([
+        ["1-aaa", "AQ=="],
+        ["1-bbb", "Ag=="],
+      ]);
+      await pouch.remove("f:p.png", "1-aaa");
+      expect(await db.fileLeaves("f:p.png", ["1-aaa"])).toBeNull();
+      expect(await db.fileLeaves("f:p.png", ["1-zzz"])).toBeNull();
+    });
+
+    it("resolveLeaves writes the winner on its parent, then removes the losing leaves", async () => {
+      const { pouch, db } = await conflicted();
+      expect(await db.resolveLeaves("f:p.png", { ...leafA, _rev: "1-bbb" } as never, ["1-aaa"])).toBe(true);
+      const doc = await pouch.get<{ content: string }>("f:p.png", { conflicts: true });
+      expect(doc.content).toBe("AQ==");
+      expect(doc._rev.startsWith("2-")).toBe(true);
+      expect((doc as { _conflicts?: string[] })._conflicts).toBeUndefined();
+    });
+
+    it("resolveLeaves removes nothing when the winner's parent is no longer the leaf", async () => {
+      const { pouch, db } = await conflicted();
+      await pouch.put({ ...leafB, _rev: "1-bbb", mtime: 5 });
+      expect(await db.resolveLeaves("f:p.png", { ...leafA, _rev: "1-bbb" } as never, ["1-aaa"])).toBe(false);
+      const doc = await pouch.get("f:p.png", { conflicts: true });
+      expect((doc as { _conflicts?: string[] })._conflicts).toEqual(["1-aaa"]);
+    });
+  });
 });

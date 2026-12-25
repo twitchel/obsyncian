@@ -134,7 +134,9 @@ Do not add a Node-only import.
 - `src/vault/FileSizeLimit.ts` — the user's maximum file size for both directions; one Notice per path (pure)
 - `src/vault/ChangeSuppressor.ts` — loop prevention
 - `src/sync/Reconciler.ts` — startup vault↔DB reconciliation by mtime
-- `src/conflict/ConflictResolver.ts` — detection only: a queue of vault path → losing revision ids, from one scan (`allDocs` with `conflicts: true`) and the changes feed; it starts after the `Reconciler`. It never changes a revision
+- `src/conflict/ConflictResolver.ts` — a queue of vault path → losing revision ids, from one scan (`allDocs` with `conflicts: true`) and the changes feed; it starts after the `Reconciler`. It sends a binary conflict to `BinaryResolver`; a note conflict stays in the queue
+- `src/conflict/binaryConflicts.ts` — binary conflict rules: the winner by `mtime` then `_rev`, the sibling name `<name> (conflict YYYY-MM-DD HHmmss).<ext>`, equal content (pure)
+- `src/conflict/BinaryResolver.ts` — writes each losing version as a sibling file, then puts the winner and removes the losing leaves with tombstones; waits for missing chunks
 - `src/ui/StatusBar.ts`, `src/SettingsTab.ts`, `src/main.ts` — UI and wiring
 
 **Data flow.** Vault event → `VaultWatcher` → `LocalDatabase.putFile` → replication
