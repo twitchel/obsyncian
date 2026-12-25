@@ -1,11 +1,22 @@
 // src/conflict/ConflictResolver.ts
 import type { ConflictedFile } from "../db/LocalDatabase";
+import { isNote } from "../model/FileDoc";
 import { fileDocPath } from "../vault/pathSafety";
 
 // Where the conflicts come from. LocalDatabase fits this.
 export interface ConflictSource {
   conflictedFiles(): Promise<ConflictedFile[]>;
-  onChange(cb: (doc: ConflictedFile) => void): () => void;
+  onChange(cb: (doc: ConflictedFile) => void, onChunk?: (chunkId: string) => void): () => void;
+}
+
+// Resolves a binary conflict. BinaryResolver fits this.
+export interface BinaryConflicts {
+  resolve(path: string, docId: string): Promise<void>;
+  chunkArrived(chunkId: string): Promise<void>;
+}
+
+function logFailure(e: unknown): void {
+  console.error(`VadeVault: conflict resolution failed: ${e instanceof Error ? e.message : String(e)}`);
 }
 
 // Vault path -> ids of the losing revisions.
@@ -22,14 +33,19 @@ export function conflictNoticeText(paths: readonly string[]): string {
   return `${head}:\n${shown}${more}`;
 }
 
-// Keeps the queue of files with conflicting revisions. It only detects: it
-// never reads, merges or deletes a revision.
+// Keeps the queue of files with conflicting revisions. A binary conflict goes
+// to binaries, which resolves it; a note conflict stays in the queue. An entry
+// leaves the queue when the feed shows the doc with no conflict.
 export class ConflictResolver {
   private queue = new Map<string, string[]>();
   private handlers = new Set<(queue: ConflictQueue) => void>();
   private unsubscribe: (() => void) | null = null;
 
-  constructor(private source: ConflictSource) {}
+  constructor(
+    private source: ConflictSource,
+    private binaries: BinaryConflicts | null = null,
+    private onError: (e: unknown) => void = logFailure
+  ) {}
 
   get count(): number {
     return this.queue.size;
@@ -49,7 +65,11 @@ export class ConflictResolver {
   // lost. Call it after the Reconciler.
   async start(): Promise<void> {
     if (this.unsubscribe) return;
-    this.unsubscribe = this.source.onChange((doc) => this.observe(doc));
+    const binaries = this.binaries;
+    this.unsubscribe = this.source.onChange(
+      (doc) => this.observe(doc),
+      binaries ? (id) => void binaries.chunkArrived(id).catch(this.onError) : undefined
+    );
     for (const doc of await this.source.conflictedFiles()) this.observe(doc);
   }
 
@@ -74,6 +94,8 @@ export class ConflictResolver {
       if (this.queue.delete(path)) this.emit();
       return;
     }
+    // Each event tries again: a resolution that met a newer revision did nothing.
+    if (this.binaries && !isNote(path)) void this.binaries.resolve(path, doc._id).catch(this.onError);
     if (before && before.length === revs.length && before.every((r, i) => r === revs[i])) return;
     this.queue.set(path, [...revs]);
     this.emit();

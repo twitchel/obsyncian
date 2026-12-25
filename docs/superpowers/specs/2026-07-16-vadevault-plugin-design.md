@@ -468,6 +468,10 @@ PouchDB surfaces conflicts as multiple leaf revisions.
   for manual pick/merge. Never silently discard a side.
 - **Binaries:** last-write-wins by `mtime`; the losing revision is kept
   retrievable (logged), not deleted.
+  The leaf with the highest `mtime` wins, and a tie goes to the higher `_rev`. Each
+  loser with other content goes into the vault as `<name> (conflict YYYY-MM-DD
+  HHmmss).<ext>` (the loser's `mtime`, UTC), and syncs as a new file. Only then
+  does its leaf get a tombstone. An edit wins over a delete.
 - A conflict queue is shown via a status-bar badge count and a
   "Resolve conflicts" command.
 

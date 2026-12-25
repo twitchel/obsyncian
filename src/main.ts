@@ -14,6 +14,7 @@ import { VaultEntryKind, VaultWatcher } from "./vault/VaultWatcher";
 import { VaultWriter } from "./vault/VaultWriter";
 import { FileSizeLimit } from "./vault/FileSizeLimit";
 import { ConflictResolver, conflictNoticeText } from "./conflict/ConflictResolver";
+import { BinaryResolver } from "./conflict/BinaryResolver";
 import { Reconciler } from "./sync/Reconciler";
 import { reconcileSafely } from "./sync/reconcileSafely";
 import { scrubError } from "./errors";
@@ -80,7 +81,12 @@ export default class VadeVaultPlugin extends Plugin {
     this.writer = new VaultWriter(adapter, suppressor, this.localDb, limit);
     this.unsubscribers.push(this.writer.onPendingCount((n) => this.statusBar.setPending(n)));
     this.reconciler = new Reconciler(this.localDb, adapter, this.watcher, this.writer);
-    this.conflictResolver = new ConflictResolver(this.localDb);
+    // A binary conflict resolves by last write; a note conflict waits in the queue.
+    this.conflictResolver = new ConflictResolver(
+      this.localDb,
+      new BinaryResolver(this.localDb, adapter),
+      (e) => this.reportFailure(e)
+    );
     this.unsubscribers.push(
       this.conflictResolver.onChange((q) => this.statusBar.setConflicts(q.size))
     );
@@ -117,7 +123,7 @@ export default class VadeVaultPlugin extends Plugin {
       callback: () => this.restartSync(),
     });
 
-    // Detection only: the modal that resolves a conflict comes later.
+    // Lists the queue. The modal that resolves a note conflict comes later.
     this.addCommand({
       id: "resolve-conflicts",
       name: "Resolve conflicts",

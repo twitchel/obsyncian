@@ -293,6 +293,68 @@ export class LocalDatabase {
     return out;
   }
 
+  // The current winner of one file doc with its losing revision ids, or null.
+  async conflictedFile(id: string): Promise<ConflictedFile | null> {
+    if (decodeFileId(id) === null) return null;
+    try {
+      const doc = await this.db.get(id, { conflicts: true });
+      return isFileDoc(doc) ? (doc as ConflictedFile) : null;
+    } catch (e) {
+      if ((e as PouchDB.Core.Error).status === 404) return null;
+      throw e;
+    }
+  }
+
+  // The named leaf revisions of one file doc. Null when one is gone, removed or
+  // not a file doc: the leaves changed, and the feed brings the new state.
+  // "all" gives the leaves only: a named rev can be an old body that is not a leaf.
+  async fileLeaves(id: string, revs: string[]): Promise<FileDoc[] | null> {
+    let open: Array<{ ok?: { _rev: string; _deleted?: boolean } }>;
+    try {
+      open = (await this.db.get(id, { open_revs: "all" })) as unknown as typeof open;
+    } catch (e) {
+      if ((e as PouchDB.Core.Error).status === 404) return null;
+      throw e;
+    }
+    const live = new Map<string, unknown>();
+    for (const r of open) if (r.ok && !r.ok._deleted) live.set(r.ok._rev, r.ok);
+    const out: FileDoc[] = [];
+    for (const rev of revs) {
+      const doc = live.get(rev);
+      if (!isFileDoc(doc)) return null;
+      out.push(doc);
+    }
+    return out;
+  }
+
+  // Ends a conflict. winner, when given, is put on its _rev (the current
+  // winning leaf). Then each losing leaf gets a tombstone; _purge is not used,
+  // because the gateway refuses it. False, with nothing removed, when the
+  // winner's _rev is no longer a leaf.
+  resolveLeaves(id: string, winner: FileDoc | null, losers: string[]): Promise<boolean> {
+    return this.serialize(id, async () => {
+      if (winner) {
+        try {
+          await this.db.put(winner as PouchDB.Core.PutDocument<FileDoc>);
+        } catch (e) {
+          if ((e as PouchDB.Core.Error).status === 409) return false;
+          throw e;
+        }
+      }
+      if (losers.length === 0) return true;
+      const results = await this.db.bulkDocs(losers.map((rev) => ({ _id: id, _rev: rev, _deleted: true })));
+      for (const r of results as Array<{ error?: unknown; status?: number; name?: string }>) {
+        // 409: another writer removed this leaf first.
+        if (r.error && r.status !== 409) {
+          throw Object.assign(new Error(`Could not remove a losing revision of ${id}: ${r.name}`), {
+            status: r.status,
+          });
+        }
+      }
+      return true;
+    });
+  }
+
   // onChunk gets the id of each chunk that arrives, so a file that waits for
   // it can retry. A doc with losing revisions carries their ids in _conflicts.
   onChange(cb: (doc: ConflictedFile) => void, onChunk?: (chunkId: string) => void): () => void {
