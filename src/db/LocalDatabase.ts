@@ -25,6 +25,9 @@ export type ChildrenRead<T = string> =
   | { ok: false; missing: string[] }
   | { ok: false; refused: string };
 
+// A file doc as the changes feed and allDocs return it with conflicts: true.
+export type ConflictedFile = FileDoc & { _conflicts?: string[] };
+
 // A binary chunk holds fewer file bytes than a note chunk, so it gets more
 // children for the same MAX_FILE_BYTES.
 const MAX_NOTE_CHILDREN = Math.ceil(MAX_FILE_BYTES / CHUNK_BYTES);
@@ -274,11 +277,27 @@ export class LocalDatabase {
     return docs;
   }
 
+  // The file docs that have losing leaf revisions, each with the winner's
+  // content and the ids of the losing revisions. Reads nothing else.
+  async conflictedFiles(): Promise<ConflictedFile[]> {
+    const res = await this.db.allDocs<FileDoc>({
+      include_docs: true,
+      conflicts: true,
+      ...prefixRange(FILE_ID_PREFIX),
+    });
+    const out: ConflictedFile[] = [];
+    for (const row of res.rows) {
+      const doc = row.doc as (FileDoc & { _conflicts?: string[] }) | undefined;
+      if (isFileDoc(doc) && doc._conflicts && doc._conflicts.length > 0) out.push(doc);
+    }
+    return out;
+  }
+
   // onChunk gets the id of each chunk that arrives, so a file that waits for
-  // it can retry.
-  onChange(cb: (doc: FileDoc) => void, onChunk?: (chunkId: string) => void): () => void {
+  // it can retry. A doc with losing revisions carries their ids in _conflicts.
+  onChange(cb: (doc: ConflictedFile) => void, onChunk?: (chunkId: string) => void): () => void {
     const feed = this.db
-      .changes<FileDoc>({ since: "now", live: true, include_docs: true })
+      .changes<FileDoc>({ since: "now", live: true, include_docs: true, conflicts: true })
       .on("change", (change) => {
         if (isFileDoc(change.doc)) cb(change.doc);
         else if (onChunk && isChunkId(change.id) && !change.deleted) onChunk(change.id);
